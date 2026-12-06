@@ -318,3 +318,75 @@ fn mutable() {
     assert_eq!(b[e[1]], B(11));
     assert_eq!(b[f[0]], B(120));
 }
+
+#[derive(Debug, PartialEq)]
+struct Mod(u32);
+impl Component for Mod {
+    type Tracking = track::Modification;
+}
+
+/// Asserts that an `Or` with a negated branch never drives a tuple: the other view supplies
+/// the candidates, so entities missing from both of the `Or`'s storages still match the
+/// complement. Entities matching both branches are yielded once, by the first one.
+#[test]
+fn complement_needs_driver() {
+    let mut world = World::new();
+    let old = world.add_entity((D(0), Ins(0), C(0)));
+    world.borrow::<ViewMut<Ins>>().unwrap().clear_all_inserted();
+    let both = world.add_entity((D(1), Ins(1)));
+    let excluded = world.add_entity((D(2), C(2)));
+    let neither = world.add_entity(D(3));
+    let inserted = world.add_entity((D(4), Ins(4), C(4)));
+    // A large driver makes the `Or` look cheaper.
+    let rest: Vec<EntityId> = (5..25).map(|i| world.add_entity(D(i))).collect();
+    let (ins, c, d) = world
+        .borrow::<(View<Ins, track::Insertion>, View<C>, View<D>)>()
+        .unwrap();
+
+    let items: Vec<_> = ((ins.inserted() | !&c), &d)
+        .iter()
+        .with_id()
+        .map(|(id, (item, _))| (id, matches!(item, OneOfTwo::One(_))))
+        .collect();
+
+    let mut expected = vec![(both, true), (neither, false), (inserted, true)];
+    expected.extend(rest.iter().map(|&id| (id, false)));
+    assert_eq!(items, expected);
+    assert!(!items.iter().any(|&(id, _)| id == old || id == excluded));
+}
+
+/// Asserts that an `Or` with an entity slice branch drives a tuple: a slice can't be looked
+/// up, so the `Or` can't be a sailor even when the other view is cheaper.
+/// Entities in both branches are yielded once, by the first one.
+#[test]
+fn slice_needs_captain() {
+    let mut world = World::new();
+    let in_a = world.add_entity((A(0), Mod(0)));
+    let in_ids = world.add_entity(Mod(1));
+    let in_both = world.add_entity((A(2), Mod(2)));
+    let unmodified = world.add_entity(Mod(3));
+    let modified_only = world.add_entity(Mod(4));
+    // A large `A` makes the tracking view look cheaper.
+    for i in 5..25 {
+        world.add_entity(A(i));
+    }
+    let ids = [in_ids, in_both, unmodified];
+    world
+        .borrow::<ViewMut<Mod, track::Modification>>()
+        .unwrap()
+        .clear_all_modified();
+    let (a, mut tracked) = world
+        .borrow::<(View<A>, ViewMut<Mod, track::Modification>)>()
+        .unwrap();
+    for id in [in_a, in_ids, in_both, modified_only] {
+        (&mut tracked).get(id).unwrap().0 += 10;
+    }
+
+    let items: Vec<_> = ((&a | &ids[..]), tracked.modified())
+        .iter()
+        .with_id()
+        .map(|(id, (item, _))| (id, matches!(item, OneOfTwo::One(_))))
+        .collect();
+
+    assert_eq!(items, [(in_a, true), (in_both, true), (in_ids, false)]);
+}

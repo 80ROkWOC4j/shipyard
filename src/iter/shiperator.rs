@@ -26,15 +26,6 @@ pub trait Shiperator {
     /// This is often `usize` or a tuple of `usize` for multiple storages.
     type Index;
 
-    /// Prefers evaluating this captain before sailors on the single-captain fast path.
-    /// The planner still selects the captain; matching results stay unchanged.
-    ///
-    /// ### Implementations
-    ///
-    /// Enable for filters whose rejection is cheaper than a sailor lookup.
-    /// The default preserves tuple order. Wrappers should account for their own lookup costs.
-    const PREFER_CAPTAIN_FIRST: bool = false;
-
     /// Enables candidate ranges and candidate-weighted splitting. Defaults to full segments.
     const HAS_CANDIDATE_PLAN: bool = false;
 

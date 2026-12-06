@@ -102,11 +102,14 @@ where
 
     #[inline]
     fn can_captain() -> bool {
-        true
+        // Driving walks both branches' entities, then looks each of the second branch's
+        // candidates up in the first one to skip the entities it already yielded.
+        T::can_captain() && U::can_captain() && T::can_sailor()
     }
 
     #[inline]
     fn can_sailor() -> bool {
-        true
+        // A lookup tries the first branch, then the second one.
+        T::can_sailor() && U::can_sailor()
     }
 }

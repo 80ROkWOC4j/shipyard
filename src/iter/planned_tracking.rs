@@ -18,7 +18,6 @@ pub struct PlannedTracking<S> {
 impl<S: TrackingFilter> Shiperator for PlannedTracking<S> {
     type Out = S::Out;
     type Index = S::Index;
-    const PREFER_CAPTAIN_FIRST: bool = S::PREFER_CAPTAIN_FIRST;
     const HAS_CANDIDATE_PLAN: bool = true;
 
     #[inline]

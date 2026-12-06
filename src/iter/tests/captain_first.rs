@@ -1,4 +1,4 @@
-//! Single-captain fast path: cheap filters reject early; nested joins keep tuple order.
+//! Single-captain fast path: children resolve in tuple order and the first rejection stops.
 
 use super::grouping_fixtures::{A, B};
 use crate::iter::{
@@ -37,8 +37,6 @@ impl<S: Shiperator> Shiperator for Count<'_, S> {
     type Out = S::Out;
     type Index = S::Index;
 
-    const PREFER_CAPTAIN_FIRST: bool = S::PREFER_CAPTAIN_FIRST;
-
     fn node_count() -> usize {
         S::node_count()
     }
@@ -76,13 +74,13 @@ impl<S: Shiperator> Shiperator for Count<'_, S> {
     }
 }
 
-#[test]
-fn tracking_rejects_before_sailor_lookups() {
+/// Four `Tracked` rows sharing one chunk, only the second one modified.
+/// Extra `A` rows keep the tracking filter the cheapest captain.
+fn one_modified() -> (World, EntityId) {
     let mut world = World::new_for_test();
     let ids: Vec<_> = (0..4)
         .map(|i| world.add_entity((A(i), Tracked(i))))
         .collect();
-    // Tracking costs twice its length; keep it the cheapest captain.
     for i in 4..12 {
         world.add_entity(A(i));
     }
@@ -90,28 +88,58 @@ fn tracking_rejects_before_sailor_lookups() {
         .borrow::<ViewMut<'_, Tracked>>()
         .unwrap()
         .clear_all_modified();
-    let (a, mut tracked) = world
-        .borrow::<(View<'_, A>, ViewMut<'_, Tracked>)>()
-        .unwrap();
+    let mut tracked = world.borrow::<ViewMut<'_, Tracked>>().unwrap();
     (&mut tracked).get(ids[1]).unwrap().0 += 10;
+    drop(tracked);
 
+    (world, ids[1])
+}
+
+/// Asserts that a sailor placed before the tracking captain is looked up for each of the four
+/// rows of the retained chunk, with `next` and `fold` both yielding only the modified entity.
+#[test]
+fn sailor_first() {
+    let (world, modified) = one_modified();
+    let (a, tracked) = world.borrow::<(View<'_, A>, View<'_, Tracked>)>().unwrap();
     let lookups = Cell::new(0);
-    for fold in [false, true] {
-        lookups.set(0);
-        let iter = (Count(&a, &lookups), tracked.modified()).iter();
-        assert_eq!(iter.shiperator.single_captain, 1);
-        let sum = if fold {
-            iter.fold(0, |sum, (a, tracked)| sum + a.0 + tracked.0)
-        } else {
-            let mut sum = 0;
-            for (a, tracked) in iter {
-                sum += a.0 + tracked.0;
-            }
-            sum
-        };
-        assert_eq!(sum, 12);
-        assert_eq!(lookups.get(), 1);
-    }
+
+    let iter = (Count(&a, &lookups), tracked.modified()).iter();
+    assert_eq!(iter.shiperator.single_captain, 1);
+    let next: Vec<_> = iter.with_id().map(|(id, _)| id).collect();
+    assert_eq!(next, [modified]);
+    assert_eq!(lookups.replace(0), 4);
+
+    let iter = (Count(&a, &lookups), tracked.modified()).iter();
+    let fold = iter.with_id().fold(Vec::new(), |mut ids, (id, _)| {
+        ids.push(id);
+        ids
+    });
+    assert_eq!(fold, [modified]);
+    assert_eq!(lookups.get(), 4);
+}
+
+/// Asserts that a tracking captain placed before the sailor rejects the three unmodified rows of
+/// the retained chunk without lookups, with `next` and `fold` both yielding only the modified
+/// entity.
+#[test]
+fn filter_first() {
+    let (world, modified) = one_modified();
+    let (a, tracked) = world.borrow::<(View<'_, A>, View<'_, Tracked>)>().unwrap();
+    let lookups = Cell::new(0);
+
+    let iter = (tracked.modified(), Count(&a, &lookups)).iter();
+    assert_eq!(iter.shiperator.single_captain, 0);
+    let next: Vec<_> = iter.with_id().map(|(id, _)| id).collect();
+    assert_eq!(next, [modified]);
+    assert_eq!(lookups.replace(0), 1);
+
+    let iter = (tracked.modified(), Count(&a, &lookups)).iter();
+    let fold = iter.with_id().fold(Vec::new(), |mut ids, (id, _)| {
+        ids.push(id);
+        ids
+    });
+    assert_eq!(fold, [modified]);
+    assert_eq!(lookups.get(), 1);
 }
 
 #[test]

@@ -488,7 +488,7 @@ macro_rules! impl_into_shiperator_tuple {
                 self, max_chunks: usize,
             ) -> (Self::Shiperator, RawEntityIdAccess, ConstructionMetadata) {
                 let max_chunks = max_chunks.min(planning_budget(self.planning_len()));
-                let mut shiperators = ($(self.$index.into_shiperator_with_budget(max_chunks),)+);
+                let shiperators = ($(self.$index.into_shiperator_with_budget(max_chunks),)+);
 
                 let can_captains = ($(
                     $type::can_captain(),
@@ -536,8 +536,6 @@ macro_rules! impl_into_shiperator_tuple {
                     },
                 )+];
                 let (captain, metadata) = planner::choose(&mut children);
-
-                $(if captain != $index { shiperators.$index.0.unpick(); })+
 
                 // Preorder position of each child's states in the Mixed's rows.
                 let mut next_slot = 1;

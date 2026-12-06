@@ -354,15 +354,6 @@ macro_rules! impl_shiperator_output {
             const HAS_CANDIDATE_PLAN: bool = false $(|| $type::HAS_CANDIDATE_PLAN)+;
 
             fn has_no_candidates(&self) -> bool { false $(|| self.shiperator.$index.has_no_candidates())+ }
-            fn unpick(&mut self) { $(self.shiperator.$index.unpick();)+ }
-
-            #[inline]
-            fn has_dense_candidates(&self) -> bool {
-                $(if self.captain_mask & (1 << $index) != 0 {
-                    return self.shiperator.$index.has_dense_candidates();
-                })+
-                false
-            }
 
             #[inline]
             unsafe fn candidate_count(&self, start: usize, end: usize) -> usize {
@@ -379,18 +370,6 @@ macro_rules! impl_shiperator_output {
                     return unsafe { self.shiperator.$index.candidate_split_at(start, end, count) };
                 })+
                 start + count
-            }
-
-
-            #[inline]
-            unsafe fn next_candidate_range(&self, index: usize, end: usize) -> core::ops::Range<usize> {
-                $(
-                    if self.captain_mask & (1 << $index) != 0 {
-                        // SAFE: Captain children resolve the same local range as this Mixed.
-                        return unsafe { self.shiperator.$index.next_candidate_range(index, end) };
-                    }
-                )+
-                index..end
             }
 
             #[inline]

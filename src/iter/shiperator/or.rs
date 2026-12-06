@@ -11,17 +11,6 @@ impl<T: Shiperator, U: Shiperator> Shiperator for OrWindow<(T, U)> {
     fn has_no_candidates(&self) -> bool {
         self.storages.0.has_no_candidates() && self.storages.1.has_no_candidates()
     }
-    fn unpick(&mut self) {
-        self.storages.0.unpick();
-        self.storages.1.unpick();
-    }
-    #[inline]
-    fn has_dense_candidates(&self) -> bool {
-        match self.branch {
-            OrBranch::A => self.storages.0.has_dense_candidates(),
-            OrBranch::B => self.storages.1.has_dense_candidates(),
-        }
-    }
     #[inline]
     unsafe fn candidate_count(&self, start: usize, end: usize) -> usize {
         // SAFE: The active branch drives this segment.
@@ -39,17 +28,6 @@ impl<T: Shiperator, U: Shiperator> Shiperator for OrWindow<(T, U)> {
             match self.branch {
                 OrBranch::A => self.storages.0.candidate_split_at(start, end, count),
                 OrBranch::B => self.storages.1.candidate_split_at(start, end, count),
-            }
-        }
-    }
-
-    #[inline]
-    unsafe fn next_candidate_range(&self, index: usize, end: usize) -> core::ops::Range<usize> {
-        // SAFE: Only the active branch drives this segment's local range.
-        unsafe {
-            match self.branch {
-                OrBranch::A => self.storages.0.next_candidate_range(index, end),
-                OrBranch::B => self.storages.1.next_candidate_range(index, end),
             }
         }
     }

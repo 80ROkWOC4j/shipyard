@@ -690,15 +690,6 @@ impl EntityCursor {
         true
     }
 
-    /// Consumes at most `count` candidates.
-    #[inline]
-    pub(crate) fn advance_by(&mut self, count: usize) {
-        let count = count.min(self.len());
-        // SAFE: `count` is within the remaining allocation, including its end.
-        self.next = unsafe { self.next.add(count) };
-        self.local_index += count;
-    }
-
     /// Splits the unconsumed entities after the first `index` of them.
     ///
     /// Both halves keep the local indices of the original range, either can be empty.

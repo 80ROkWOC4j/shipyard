@@ -114,17 +114,7 @@ impl<S: Shiperator> Shiper<S> {
                     return folder;
                 }
 
-                let start = self.cursor.local_index();
-                // SAFE: This is the remaining range of our installed segment.
-                let range = unsafe {
-                    self.shiperator
-                        .next_candidate_range(start, start + self.cursor.len())
-                };
-                self.cursor.advance_by(range.start - start);
-                if self.cursor.is_empty() {
-                    break;
-                }
-                let chunk_len = (range.end - range.start).min(FOLD_CHUNK);
+                let chunk_len = self.cursor.len().min(FOLD_CHUNK);
                 let (mut chunk, rest) = self.cursor.split_at(chunk_len);
                 self.cursor = rest;
 

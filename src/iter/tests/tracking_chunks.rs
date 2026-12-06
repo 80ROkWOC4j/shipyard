@@ -1,5 +1,5 @@
 use super::grouping_fixtures::A;
-use crate::iter::{IntoIter, Shiperator};
+use crate::iter::IntoIter;
 use crate::{Component, EntityId, Get, View, ViewMut, World, track};
 use alloc::vec::Vec;
 
@@ -77,6 +77,8 @@ fn check(world: &World) {
     );
 }
 
+/// Asserts that a single retained chunk in the middle of the storage is the whole walk, and that
+/// splitting that walk, before or after `next` consumed part of it, yields its match once.
 #[test]
 fn skips_empty_chunks_within_split_bounds() {
     let mut world = World::new_for_test();
@@ -88,13 +90,11 @@ fn skips_empty_chunks_within_split_bounds() {
     world.borrow::<ViewMut<'_, Tracked>>().unwrap()[ids[193]].0 += 1;
     let tracked = world.borrow::<View<'_, Tracked>>().unwrap();
     let iter = tracked.modified().iter();
-    // SAFE: All tested ranges belong to this iterator's only segment.
-    unsafe {
-        assert_eq!(iter.shiperator.next_candidate_range(0, 259), 192..256);
-        assert_eq!(iter.shiperator.next_candidate_range(65, 130), 130..130);
-        assert_eq!(iter.shiperator.next_candidate_range(257, 259), 259..259);
-    }
-    let (left, right) = iter.split_current_segment_at(193);
+    // Only the chunk holding row 193 is retained, its 64 rows are the whole walk.
+    assert_eq!(iter.shiperator.inner.0.segment_start, 192);
+    assert_eq!(iter.cursor.len(), 64);
+    assert!(iter.schedule.is_none());
+    let (left, right) = iter.split_current_segment_at(1);
     assert_eq!(left.count(), 0);
     assert_eq!(
         right.with_id().map(|(id, _)| id).collect::<Vec<_>>(),

@@ -126,7 +126,6 @@ where
 
     let (mixed, borrow, all_borrow, ..) = parts;
     IntoIterRef {
-        dense_candidates: mixed.has_dense_candidates(),
         shiperator: mixed,
         _borrow: borrow,
         _all_borrow: all_borrow,
@@ -940,7 +939,6 @@ fn owned_drop_order() {
         _all_borrow: Some(all_borrow),
         entities: RawEntityIdAccess::empty(),
         is_exact_sized: true,
-        dense_candidates: true,
         phantom: core::marker::PhantomData,
     };
 

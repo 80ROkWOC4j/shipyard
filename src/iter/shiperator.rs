@@ -26,7 +26,7 @@ pub trait Shiperator {
     /// This is often `usize` or a tuple of `usize` for multiple storages.
     type Index;
 
-    /// Enables candidate ranges and candidate-weighted splitting. Defaults to full segments.
+    /// Enables candidate-weighted splitting. Defaults to counting segment rows.
     const HAS_CANDIDATE_PLAN: bool = false;
 
     /// Whether a required input proves this entire query empty.
@@ -34,13 +34,6 @@ pub trait Shiperator {
     #[inline]
     fn has_no_candidates(&self) -> bool {
         false
-    }
-
-    /// Whether the current captain's plan keeps the whole segment as candidates.
-    /// Exact tracking and join checks still apply. Exact windows keep the whole segment.
-    #[inline]
-    fn has_dense_candidates(&self) -> bool {
-        self.is_exact_sized()
     }
 
     /// Prepares modification bounds for captain candidates; `None` restores sailor marking.
@@ -74,10 +67,6 @@ pub trait Shiperator {
         Self::get_data
     }
 
-    /// Releases planning data when this node becomes a sailor, preserving its lookup results.
-    #[inline]
-    fn unpick(&mut self) {}
-
     /// Counts candidate slots, before exact matching, in the current segment's range.
     /// Counts must be additive across subranges and identical for clones.
     ///
@@ -97,22 +86,6 @@ pub trait Shiperator {
     #[inline]
     unsafe fn candidate_split_at(&self, start: usize, _end: usize, count: usize) -> usize {
         start + count
-    }
-
-    /// Returns the next candidate range within `index..end` of the current segment.
-    ///
-    /// ### Implementations
-    ///
-    /// Return a nonempty subrange, or `end..end` when no candidates remain.
-    /// Candidates before its start must fail to match. Candidates inside still need checking.
-    /// The default keeps the whole range. This method must not access component data.
-    ///
-    /// ### Safety
-    ///
-    /// The range must belong to the current segment and its plan must still be alive.
-    #[inline]
-    unsafe fn next_candidate_range(&self, index: usize, end: usize) -> core::ops::Range<usize> {
-        index..end
     }
 
     /// Returns the number of nodes in this Shiperator's tree, itself included.
@@ -324,7 +297,7 @@ impl Drop for CursorProgress<'_> {
 // Same contracts, with a data accessor valid for every resolved index.
 #[inline(always)]
 pub(crate) unsafe fn fold_candidates_with<S, const WITH_ID: bool, B, F, R, G>(
-    shiperator: &S,
+    _shiperator: &S,
     entities: &mut EntityCursor,
     init: B,
     mut f: F,
@@ -342,68 +315,11 @@ where
         target: entities,
     };
     let entities = &mut progress.cursor;
-    // Dense plans need exact checks, but no candidate range lookups.
-    if !S::HAS_CANDIDATE_PLAN || shiperator.is_exact_sized() || shiperator.has_dense_candidates() {
-        // SAFE: The same cursor, resolver and data access contracts apply.
-        return unsafe {
-            fold_all_candidates::<S, WITH_ID, B, F, R, G>(
-                shiperator, entities, init, f, resolve, get_data,
-            )
-        };
-    }
     let mut acc = init;
 
-    while !entities.is_empty() {
-        let index = entities.local_index();
-        // SAFE: Our caller keeps this segment and its plan valid for the remaining cursor.
-        let range = unsafe { shiperator.next_candidate_range(index, index + entities.len()) };
-        entities.advance_by(range.start - index);
-        while entities.local_index() < range.end {
-            let Some(indices) = resolve(entities, entities.local_index()) else {
-                entities.advance();
-                continue;
-            };
-
-            let entity_id = if WITH_ID {
-                // SAFE: The cursor isn't empty, we haven't consumed its current candidate yet.
-                Some(unsafe { entities.current() })
-            } else {
-                None
-            };
-
-            // The candidate is consumed before its item exists. If `f` panics, nothing can
-            // resume from this candidate and create its item a second time.
-            entities.advance();
-
-            // SAFE: Our caller guarantees `resolve`'s indices are valid for `get_data`.
-            let item = get_data(indices);
-
-            acc = f(acc, entity_id, item);
-        }
-    }
-
-    acc
-}
-
-// Same contracts as `fold_candidates`, without candidate range lookups.
-#[inline(always)]
-unsafe fn fold_all_candidates<S, const WITH_ID: bool, B, F, R, G>(
-    _shiperator: &S,
-    entities: &mut EntityCursor,
-    init: B,
-    mut f: F,
-    resolve: R,
-    get_data: G,
-) -> B
-where
-    S: Shiperator + ?Sized,
-    F: FnMut(B, Option<EntityId>, S::Out) -> B,
-    R: Fn(&EntityCursor, usize) -> Option<S::Index>,
-    G: Fn(S::Index) -> S::Out,
-{
-    let mut acc = init;
     while !entities.is_empty() {
         let Some(indices) = resolve(entities, entities.local_index()) else {
+            // Rejected candidates are consumed too.
             entities.advance();
             continue;
         };
@@ -424,6 +340,7 @@ where
 
         acc = f(acc, entity_id, item);
     }
+
     acc
 }
 

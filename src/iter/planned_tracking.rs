@@ -1,24 +1,63 @@
-use super::{EntityCursor, SegmentEntry, SegmentRow, Shiperator};
+use super::plan::{NodeKind, NodeState, PlanBuilder};
+use super::{EntityCursor, RawEntityIdAccess, SegmentEntry, SegmentRow, Shiperator};
 use crate::{EntityId, sparse_set::tracking_plan::TrackingPlan};
-use core::ops::Range;
 
-pub(crate) trait TrackingFilter: Shiperator {
-    fn segment_start(&self) -> usize;
-}
-
-/// A tracking filter with a query-local candidate plan.
+/// A tracking filter driven by the storage rows its chunk summaries retain.
+///
+/// As a captain, it only walks the retained rows: its construction installs them as the
+/// initial cursor and follow-up segments, see [`retained_entities`].
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct PlannedTracking<S> {
     pub(crate) inner: S,
-    pub(crate) plan: TrackingPlan,
-    pub(crate) len: usize,
+    /// Number of rows in the retained ranges, 0 proves the filter matches nothing.
+    pub(crate) retained_rows: usize,
 }
 
-impl<S: TrackingFilter> Shiperator for PlannedTracking<S> {
+/// Returns the entities of `plan`'s retained rows, along with the storage index of the first one.
+///
+/// `all` walks every row of the storage `plan` was built for, without follow-ups.\
+/// The first range becomes the initial cursor, the filter's window has to start its segment at
+/// the returned index. Each later range becomes a follow-up whose row installs the range's
+/// start on the filter's single window node.
+pub(crate) fn retained_entities(
+    plan: &TrackingPlan,
+    all: RawEntityIdAccess,
+) -> (usize, RawEntityIdAccess) {
+    debug_assert!(all.schedule.is_none());
+    debug_assert_eq!(all.cursor.local_index(), 0);
+
+    let ranges = match plan {
+        TrackingPlan::Empty => return (0, RawEntityIdAccess::empty()),
+        TrackingPlan::Dense { .. } => return (0, all),
+        TrackingPlan::Sparse { ranges, .. } => ranges,
+    };
+
+    // Sparse plans retain at least one range.
+    let (first, follow_ups) = ranges.split_first().expect("sparse plans retain rows");
+    let cursor = all.cursor.segment(first.start, first.len());
+
+    let mut builder = PlanBuilder::new(&[NodeKind::Window]);
+    for range in follow_ups {
+        let segment = all.cursor.segment(range.start, range.len());
+        let row = [NodeState::Window {
+            segment_start: range.start,
+        }];
+
+        builder.push_segment(segment, &row);
+    }
+
+    let entities = RawEntityIdAccess {
+        cursor,
+        schedule: builder.finish(),
+    };
+
+    (first.start, entities)
+}
+
+impl<S: Shiperator> Shiperator for PlannedTracking<S> {
     type Out = S::Out;
     type Index = S::Index;
-    const HAS_CANDIDATE_PLAN: bool = true;
 
     #[inline]
     fn node_count() -> usize {
@@ -35,7 +74,7 @@ impl<S: TrackingFilter> Shiperator for PlannedTracking<S> {
     }
     #[inline]
     fn sail_time(&self) -> usize {
-        self.plan.retained_rows()
+        self.retained_rows
     }
     #[inline]
     fn is_exact_sized(&self) -> bool {
@@ -43,33 +82,7 @@ impl<S: TrackingFilter> Shiperator for PlannedTracking<S> {
     }
     #[inline]
     fn has_no_candidates(&self) -> bool {
-        self.plan.is_empty()
-    }
-    #[inline]
-    fn has_dense_candidates(&self) -> bool {
-        matches!(self.plan, TrackingPlan::Dense { .. })
-    }
-    #[inline]
-    fn unpick(&mut self) {
-        if !self.plan.is_empty() {
-            self.plan = TrackingPlan::Dense { len: self.len };
-        }
-    }
-    #[inline]
-    unsafe fn next_candidate_range(&self, start: usize, end: usize) -> Range<usize> {
-        let offset = self.inner.segment_start();
-        let range = self.plan.next_range(start + offset, end + offset);
-        range.start - offset..range.end - offset
-    }
-    #[inline]
-    unsafe fn candidate_count(&self, start: usize, end: usize) -> usize {
-        let offset = self.inner.segment_start();
-        self.plan.count(start + offset, end + offset)
-    }
-    #[inline]
-    unsafe fn candidate_split_at(&self, start: usize, end: usize, count: usize) -> usize {
-        let offset = self.inner.segment_start();
-        self.plan.split_at(start + offset, end + offset, count) - offset
+        self.retained_rows == 0
     }
     #[inline]
     unsafe fn captain_indices_of(
@@ -82,11 +95,11 @@ impl<S: TrackingFilter> Shiperator for PlannedTracking<S> {
     }
     #[inline]
     fn sailor_indices_of(&self, entity: EntityId) -> Option<Self::Index> {
-        if self.plan.is_empty() {
-            None
-        } else {
-            self.inner.sailor_indices_of(entity)
+        if self.has_no_candidates() {
+            return None;
         }
+
+        self.inner.sailor_indices_of(entity)
     }
     #[inline]
     fn storage_index(index: &Self::Index) -> Option<usize> {

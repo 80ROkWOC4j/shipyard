@@ -198,10 +198,108 @@ fn half_eligible(c: &mut Criterion) {
     }
 }
 
+/// Chunks of 64 rows retained in each run layout, one exact match in each.
+const RUN_CHUNKS: usize = 512;
+/// Rows in the run layouts' storage, the same as `fragmented`'s.
+const RUN_ROWS: usize = 65_536;
+/// Run lengths in chunks: every run of retained chunks is followed by a gap of the same length.
+/// 1 is the `fragmented` fixture (512 ranges), 512 is a single range.
+const RUN_LENGTHS: [usize; 5] = [1, 4, 16, 64, 512];
+
+/// Builds the `fragmented` fixture with its retained chunks grouped in runs of `run_len`.
+///
+/// Storage length, number of retained chunks and number of exact matches don't depend on
+/// `run_len`, only the number of retained ranges does.
+fn run_world(run_len: usize) -> (World, usize) {
+    let mut world = World::new();
+    let ids: Vec<_> = (0..RUN_ROWS)
+        .map(|i| world.add_entity((Value(i),)))
+        .collect();
+    for &id in &ids {
+        world.add_component(id, Marker);
+    }
+    world.clear_all_inserted_and_modified();
+    // Start writes after the global clear's timestamp.
+    world.run(|_: View<Value>| {});
+
+    let mut expected = 0;
+    let mut matching_rows = 0;
+    {
+        let mut values = world.borrow::<ViewMut<Value>>().unwrap();
+        for (i, &id) in ids.iter().enumerate() {
+            let chunk = i / CHUNK;
+            if i % CHUNK == 0 && (chunk / run_len) % 2 == 0 {
+                (&mut values).get(id).unwrap().0 = i;
+                expected += i;
+                matching_rows += 1;
+            }
+        }
+    }
+    assert_eq!(matching_rows, RUN_CHUNKS);
+
+    (world, expected)
+}
+
+/// Builds and drops the iterator without consuming it, for each run layout.
+///
+/// `tuple` is the `fragmented` query, `single` has no sailor so it never embeds the
+/// tracking child's follow-ups in a second plan.
+fn construction(c: &mut Criterion) {
+    let mut group = c.benchmark_group("construction");
+    for run_len in RUN_LENGTHS {
+        let (world, _) = run_world(run_len);
+        let (markers, values) = world.borrow::<(View<Marker>, View<Value>)>().unwrap();
+
+        group.bench_function(format!("tuple/{}", RUN_CHUNKS / run_len), |b| {
+            b.iter(|| drop(black_box((&markers, values.modified()).iter())))
+        });
+        group.bench_function(format!("single/{}", RUN_CHUNKS / run_len), |b| {
+            b.iter(|| drop(black_box(values.modified().iter())))
+        });
+    }
+    group.finish();
+}
+
+/// The `fragmented` query on each run layout, in the Rayon pools.
+///
+/// The name is the number of retained ranges.
+fn runs(c: &mut Criterion) {
+    for threads in [1, 16] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let mut group = c.benchmark_group(format!("runs/{threads}"));
+
+        for run_len in RUN_LENGTHS {
+            let (world, expected) = run_world(run_len);
+            let run = |iterations| {
+                pool.install(|| {
+                    let (markers, values) = world.borrow::<(View<Marker>, View<Value>)>().unwrap();
+                    let query = || {
+                        (&markers, values.modified())
+                            .par_iter()
+                            .map(|(_, v)| consume(v.0, false))
+                            .sum::<usize>()
+                    };
+                    assert_eq!(query(), expected);
+                    let start = Instant::now();
+                    for _ in 0..iterations {
+                        black_box(query());
+                    }
+                    start.elapsed()
+                })
+            };
+            group.bench_function(format!("{}", RUN_CHUNKS / run_len), |b| b.iter_custom(run));
+        }
+        group.finish();
+    }
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(20).warm_up_time(Duration::from_millis(200))
         .measurement_time(Duration::from_secs(1)).without_plots();
-    targets = bench, half_eligible
+    targets = bench, half_eligible, construction, runs
 }
 criterion_main!(benches);

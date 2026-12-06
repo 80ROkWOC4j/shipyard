@@ -111,10 +111,97 @@ fn bench(c: &mut Criterion) {
     }
 }
 
+/// Rows per tracking chunk.
+const CHUNK: usize = 64;
+/// Both half-eligible layouts have 64 chunks of 64 rows, half of them modified.
+const HALF_ROWS: usize = 4_096;
+
+/// Same number of matching rows, different distribution: one run versus
+/// alternating chunks.
+const HALF_LAYOUTS: [(&str, fn(usize) -> bool); 2] = [
+    ("half_prefix", |chunk| chunk < 32),
+    ("half_alternating", |chunk| chunk % 2 == 0),
+];
+
+/// Single-storage `.modified()` with the same consumer on both layouts.
+/// Times iterator construction through consumption, sequentially and in the
+/// Rayon pools.
+fn half_eligible(c: &mut Criterion) {
+    for threads in [None, Some(1), Some(16)] {
+        let pool = threads.map(|threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+        });
+        let label = threads.map_or("seq".to_string(), |threads| threads.to_string());
+        let mut group = c.benchmark_group(format!("half_eligible/{label}"));
+
+        for (name, is_modified_chunk) in HALF_LAYOUTS {
+            let mut world = World::new();
+            let ids: Vec<_> = (0..HALF_ROWS)
+                .map(|i| world.add_entity((Value(i),)))
+                .collect();
+            world.clear_all_inserted_and_modified();
+            // Start writes after the global clear's timestamp.
+            world.run(|_: View<Value>| {});
+
+            // Per-ID `get` marks only the rows we touch. A full mutable
+            // traversal would mark the whole storage and hide the plan.
+            let mut expected = 0;
+            let mut matching_rows = 0;
+            {
+                let mut values = world.borrow::<ViewMut<Value>>().unwrap();
+                for (i, &id) in ids.iter().enumerate() {
+                    if is_modified_chunk(i / CHUNK) {
+                        (&mut values).get(id).unwrap().0 = i;
+                        expected += i;
+                        matching_rows += 1;
+                    }
+                }
+            }
+            assert_eq!(matching_rows, HALF_ROWS / 2);
+
+            let values = world.borrow::<View<Value>>().unwrap();
+            let query = || {
+                if pool.is_some() {
+                    values
+                        .modified()
+                        .par_iter()
+                        .map(|v| consume(v.0, false))
+                        .sum::<usize>()
+                } else {
+                    values
+                        .modified()
+                        .iter()
+                        .map(|v| consume(v.0, false))
+                        .sum::<usize>()
+                }
+            };
+            let run = |iterations| {
+                let timed = || {
+                    assert_eq!(query(), expected);
+                    let start = Instant::now();
+                    for _ in 0..iterations {
+                        black_box(query());
+                    }
+                    start.elapsed()
+                };
+                match &pool {
+                    Some(pool) => pool.install(timed),
+                    None => timed(),
+                }
+            };
+            group.bench_function(name, |b| b.iter_custom(run));
+        }
+        group.finish();
+    }
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default().sample_size(20).warm_up_time(Duration::from_millis(200))
         .measurement_time(Duration::from_secs(1)).without_plots();
-    targets = bench
+    targets = bench, half_eligible
 }
 criterion_main!(benches);

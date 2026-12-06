@@ -1,6 +1,6 @@
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::Criterion;
 use shipyard::{Component, Get, IntoIter, View, ViewMut, World, track};
-use std::{hint::black_box, time::Duration};
+use std::hint::black_box;
 
 struct A(u64);
 impl Component for A {
@@ -11,7 +11,7 @@ impl Component for Tracked {
     type Tracking = track::All;
 }
 
-fn bench(c: &mut Criterion) {
+pub fn bench(c: &mut Criterion) {
     const N: usize = 65_536;
     for grouped in [false, true] {
         let mut world = if grouped {
@@ -118,12 +118,3 @@ fn bench(c: &mut Criterion) {
         })
     });
 }
-
-criterion_group! {
-    name = benches;
-    config = Criterion::default().sample_size(20)
-        .warm_up_time(Duration::from_millis(200))
-        .measurement_time(Duration::from_secs(1)).without_plots();
-    targets = bench
-}
-criterion_main!(benches);

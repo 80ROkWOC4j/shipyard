@@ -1,7 +1,7 @@
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::Criterion;
 use rayon::prelude::*;
 use shipyard::{Component, IntoIter, View, ViewMut, World, track};
-use std::{hint::black_box, time::Duration};
+use std::hint::black_box;
 
 struct Pos(u64);
 impl Component for Pos {
@@ -46,7 +46,7 @@ fn fixture(grouped: bool, offset: bool, late: bool) -> World {
     world
 }
 
-fn bench(c: &mut Criterion) {
+pub fn bench(c: &mut Criterion) {
     for (name, grouped, offset, late) in [
         ("ordinary", false, false, false),
         ("aligned", true, false, false),
@@ -137,5 +137,3 @@ fn bench(c: &mut Criterion) {
         });
     }
 }
-criterion_group! { name=benches; config=Criterion::default().sample_size(20).warm_up_time(Duration::from_millis(150)).measurement_time(Duration::from_secs(1)).without_plots(); targets=bench }
-criterion_main!(benches);

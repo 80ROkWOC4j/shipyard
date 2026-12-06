@@ -1,11 +1,8 @@
 //! Same-sized inputs expose captain selection; batches run inside the Rayon pool.
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::Criterion;
 use rayon::prelude::*;
 use shipyard::{Component, Get, IntoIter, View, ViewMut, World, track};
-use std::{
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::{hint::black_box, time::Instant};
 
 struct Marker;
 impl Component for Marker {
@@ -28,7 +25,7 @@ fn consume(value: usize, work: bool) -> usize {
     black_box(value)
 }
 
-fn bench(c: &mut Criterion) {
+pub fn planning(c: &mut Criterion) {
     for threads in [1, 16] {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -126,7 +123,7 @@ const HALF_LAYOUTS: [(&str, fn(usize) -> bool); 2] = [
 /// Single-storage `.modified()` with the same consumer on both layouts.
 /// Times iterator construction through consumption, sequentially and in the
 /// Rayon pools.
-fn half_eligible(c: &mut Criterion) {
+pub fn half_eligible(c: &mut Criterion) {
     for threads in [None, Some(1), Some(16)] {
         let pool = threads.map(|threads| {
             rayon::ThreadPoolBuilder::new()
@@ -246,7 +243,7 @@ fn run_world(run_len: usize) -> (World, usize) {
 ///
 /// `tuple` is the `fragmented` query, `single` has no sailor so it never embeds the
 /// tracking child's follow-ups in a second plan.
-fn construction(c: &mut Criterion) {
+pub fn construction(c: &mut Criterion) {
     let mut group = c.benchmark_group("construction");
     for run_len in RUN_LENGTHS {
         let (world, _) = run_world(run_len);
@@ -265,7 +262,7 @@ fn construction(c: &mut Criterion) {
 /// The `fragmented` query on each run layout, in the Rayon pools.
 ///
 /// The name is the number of eligible runs in the input, not the number of traversal ranges.
-fn runs(c: &mut Criterion) {
+pub fn runs(c: &mut Criterion) {
     for threads in [1, 16] {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -297,11 +294,3 @@ fn runs(c: &mut Criterion) {
         group.finish();
     }
 }
-
-criterion_group! {
-    name = benches;
-    config = Criterion::default().sample_size(20).warm_up_time(Duration::from_millis(200))
-        .measurement_time(Duration::from_secs(1)).without_plots();
-    targets = bench, half_eligible, construction, runs
-}
-criterion_main!(benches);

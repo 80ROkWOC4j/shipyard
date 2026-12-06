@@ -1,10 +1,9 @@
 //! Compare tracking captain positions, including construction.
 //! Validate fixtures before timing.
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::Criterion;
 use shipyard::{Component, Get, IntoIter, View, ViewMut, World, track};
 use std::hint::black_box;
-use std::time::Duration;
 
 struct A(u64);
 impl Component for A {
@@ -19,7 +18,7 @@ impl Component for Tracked {
     type Tracking = track::Modification;
 }
 
-fn bench(c: &mut Criterion) {
+pub fn flat(c: &mut Criterion) {
     const N: u64 = 16_384;
     for grouped in [false, true] {
         let mut world = if grouped {
@@ -85,7 +84,7 @@ fn bench(c: &mut Criterion) {
     }
 }
 
-fn nested(c: &mut Criterion) {
+pub fn nested(c: &mut Criterion) {
     const N: u64 = 16_384;
     let mut group = c.benchmark_group("tracking_captain/nested");
     for (name, stride) in [("empty", 0), ("sparse", 64), ("dense", 1)] {
@@ -122,13 +121,3 @@ fn nested(c: &mut Criterion) {
     }
     group.finish();
 }
-
-criterion_group! {
-    name = benches;
-    config = Criterion::default().sample_size(20)
-        .warm_up_time(Duration::from_millis(200))
-        .measurement_time(Duration::from_secs(1))
-        .without_plots();
-    targets = bench, nested
-}
-criterion_main!(benches);

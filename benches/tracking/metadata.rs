@@ -1,10 +1,7 @@
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::Criterion;
 use rayon::prelude::*;
 use shipyard::{Component, Get, IntoIter, ViewMut, World, track};
-use std::{
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::{hint::black_box, time::Instant};
 struct Tracked(u64);
 impl Component for Tracked {
     type Tracking = track::All;
@@ -19,7 +16,7 @@ fn bench_view(
         b.iter(|| f(&mut world.borrow::<ViewMut<Tracked>>().unwrap()))
     });
 }
-fn bench(c: &mut Criterion) {
+pub fn bench(c: &mut Criterion) {
     const N: usize = 65_536;
     let mut world = World::new();
     let ids: Vec<_> = (0..N)
@@ -104,5 +101,3 @@ fn bench(c: &mut Criterion) {
         })
     });
 }
-criterion_group! { name=benches; config=Criterion::default().sample_size(20).warm_up_time(Duration::from_millis(200)).measurement_time(Duration::from_secs(1)).without_plots(); targets=bench }
-criterion_main!(benches);

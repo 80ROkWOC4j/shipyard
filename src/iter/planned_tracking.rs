@@ -33,15 +33,23 @@ pub(crate) fn retained_entities(
     debug_assert!(all.schedule.is_none());
     debug_assert_eq!(all.cursor.local_index(), 0);
 
-    let ranges = match plan {
+    let (first, follow_ups) = match plan {
         TrackingPlan::Empty => return (0, RawEntityIdAccess::empty()),
         TrackingPlan::Dense { .. } => return (0, all),
-        TrackingPlan::Sparse { ranges, .. } => ranges,
+        TrackingPlan::Sparse { first, rest, .. } => (first, rest),
     };
 
-    // Sparse plans retain at least one range.
-    let (first, follow_ups) = ranges.split_first().expect("sparse plans retain rows");
     let cursor = all.cursor.segment(first.start, first.len());
+
+    // A lone run needs no schedule. We skip the builder, its layout alone would allocate.
+    if follow_ups.is_empty() {
+        let entities = RawEntityIdAccess {
+            cursor,
+            schedule: None,
+        };
+
+        return (first.start, entities);
+    }
 
     let mut builder = PlanBuilder::new(&[NodeKind::Window]);
     for range in follow_ups {

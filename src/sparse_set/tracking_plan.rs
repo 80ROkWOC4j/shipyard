@@ -13,9 +13,15 @@ pub(crate) enum TrackingPlan {
     Dense { len: usize },
     /// Some rows are retained.
     ///
-    /// `ranges` are nonempty, in storage order, and separated by at least one rejected chunk.
-    /// `rows` is the sum of their lengths, smaller than the storage's length.
-    Sparse { ranges: Vec<Range<usize>>, rows: usize },
+    /// `first` followed by `rest` are nonempty ranges, in storage order, and separated by at least
+    /// one rejected chunk. `rows` is the sum of their lengths, smaller than the storage's length.
+    ///
+    /// `rest` doesn't allocate when a single run is retained.
+    Sparse {
+        first: Range<usize>,
+        rest: Vec<Range<usize>>,
+        rows: usize,
+    },
 }
 
 impl TrackingPlan {
@@ -44,7 +50,10 @@ impl TrackingPlan {
             return Self::Dense { len };
         }
 
-        let mut ranges: Vec<Range<usize>> = Vec::new();
+        // We keep the first run inline so zero or one run never allocates,
+        // `rest` only allocates once a second disjoint run shows up.
+        let mut first: Option<Range<usize>> = None;
+        let mut rest: Vec<Range<usize>> = Vec::new();
         let mut rows = 0;
 
         for chunk in 0..chunk_count {
@@ -55,21 +64,29 @@ impl TrackingPlan {
             // The last chunk can be shorter than the others.
             let start = chunk * TRACKING_CHUNK_SIZE;
             let end = (start + TRACKING_CHUNK_SIZE).min(len);
-            match ranges.last_mut() {
-                Some(previous) if previous.end == start => previous.end = end,
-                _ => ranges.push(start..end),
-            }
             rows += end - start;
+
+            let Some(first) = &mut first else {
+                first = Some(start..end);
+                continue;
+            };
+
+            let previous = rest.last_mut().unwrap_or(first);
+            if previous.end == start {
+                previous.end = end;
+            } else {
+                rest.push(start..end);
+            }
         }
 
-        if rows == 0 {
+        let Some(first) = first else {
             return Self::Empty;
-        }
+        };
         if rows == len {
             return Self::Dense { len };
         }
 
-        Self::Sparse { ranges, rows }
+        Self::Sparse { first, rest, rows }
     }
 
     /// Retained storage rows, as half-open ranges in storage order.
@@ -78,7 +95,12 @@ impl TrackingPlan {
         match self {
             Self::Empty => Vec::new(),
             Self::Dense { len } => alloc::vec![0..*len],
-            Self::Sparse { ranges, .. } => ranges.clone(),
+            Self::Sparse { first, rest, .. } => {
+                let mut ranges = alloc::vec![first.clone()];
+                ranges.extend_from_slice(rest);
+
+                ranges
+            }
         }
     }
 
@@ -219,6 +241,35 @@ mod tests {
         let (plan, _) = build_counting(130, |chunk| chunk != 0);
         assert_eq!(plan.ranges(), [64..130]);
         assert_eq!(plan.retained_rows(), 66);
+    }
+
+    /// Asserts that a lone run starting after row zero and ending in a short final chunk stays
+    /// inline, without allocating any storage for later runs.
+    #[test]
+    fn lone_run() {
+        let plan = TrackingPlan::build(300, |chunk| chunk >= 2);
+
+        let TrackingPlan::Sparse { first, rest, rows } = plan else {
+            panic!("a lone partial run is sparse");
+        };
+        assert_eq!(first, 128..300);
+        assert!(rest.is_empty());
+        assert_eq!(rest.capacity(), 0);
+        assert_eq!(rows, 172);
+    }
+
+    /// Asserts that a second disjoint run moves to `rest` while the first one stays inline,
+    /// and that a chunk adjacent to the second run extends it.
+    #[test]
+    fn second_run() {
+        let plan = TrackingPlan::build(300, |chunk| chunk == 1 || chunk >= 3);
+
+        let TrackingPlan::Sparse { first, rest, rows } = plan else {
+            panic!("two disjoint runs are sparse");
+        };
+        assert_eq!(first, 64..128);
+        assert_eq!(rest, [192..300]);
+        assert_eq!(rows, 172);
     }
 
     /// Asserts that a short final chunk doesn't prevent full coverage.

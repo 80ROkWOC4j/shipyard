@@ -320,6 +320,46 @@ fn sparse_cursor() {
     assert_eq!(unsafe { follow_ups[0].cursor().current() }, ids[192]);
 }
 
+/// Asserts that a lone retained run, starting at row 64 and ending in the short final chunk,
+/// becomes the initial cursor without any schedule, and yields exactly the modified rows
+/// with their own components, alone and inside a tuple.
+#[test]
+fn lone_run_cursor() {
+    let (world, ids) = modified_rows(259, &[70, 130, 200, 257]);
+    let (a, tracked) = world.borrow::<(View<'_, A>, View<'_, Tracked>)>().unwrap();
+
+    let iter = tracked.modified().iter();
+    assert_eq!(iter.shiperator.inner.0.segment_start, 64);
+    assert_eq!(iter.shiperator.retained_rows, 195);
+    assert_eq!(iter.cursor.len(), 195);
+    assert!(iter.schedule.is_none());
+
+    let alone: Vec<_> = iter
+        .with_id()
+        .map(|(id, tracked)| (id, tracked.0))
+        .collect();
+    assert_eq!(
+        alone,
+        [(ids[70], 70), (ids[130], 130), (ids[200], 200), (ids[257], 257)]
+    );
+
+    let iter = (&a, tracked.modified()).iter();
+    assert!(iter.schedule.is_none());
+    let tuple: Vec<_> = iter
+        .with_id()
+        .map(|(id, (a, tracked))| (id, a.0 as usize, tracked.0))
+        .collect();
+    assert_eq!(
+        tuple,
+        [
+            (ids[70], 70, 70),
+            (ids[130], 130, 130),
+            (ids[200], 200, 200),
+            (ids[257], 257, 257)
+        ]
+    );
+}
+
 /// Asserts that a run starting at row 192 reads row 192's id, timestamp and component first.
 #[test]
 fn run_start() {

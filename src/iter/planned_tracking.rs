@@ -35,7 +35,7 @@ impl<S: TrackingFilter> Shiperator for PlannedTracking<S> {
     }
     #[inline]
     fn sail_time(&self) -> usize {
-        self.plan.scan_cost()
+        self.plan.retained_rows()
     }
     #[inline]
     fn is_exact_sized(&self) -> bool {

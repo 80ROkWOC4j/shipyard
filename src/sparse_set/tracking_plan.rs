@@ -4,8 +4,6 @@
 use super::TRACKING_CHUNK_SIZE;
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
-const MIN_DENSE_FALLBACK_CHUNKS: usize = 32;
-
 #[derive(Clone)]
 pub(crate) enum TrackingPlan {
     Empty,
@@ -18,7 +16,6 @@ pub(crate) struct SparsePlan {
     chunk_bits: Box<[usize]>,
     len: usize,
     slots: usize,
-    chunks: usize,
 }
 
 struct CandidateRange {
@@ -34,7 +31,11 @@ impl TrackingPlan {
         Self::build_with_budget(len, usize::MAX, candidate)
     }
 
+    /// Builds the plan of a `len` rows storage, retaining each chunk `candidate` accepts.
+    ///
     /// `candidate` must return true for missing/uncertain chunk metadata.
+    /// It's called once per chunk, in order, unless the storage has more than `max_chunks`
+    /// chunks. That storage isn't inspected and keeps its full length.
     pub(crate) fn build_with_budget(
         len: usize,
         max_chunks: usize,
@@ -44,102 +45,53 @@ impl TrackingPlan {
         if chunk_count == 0 {
             return Self::Empty;
         }
-        // This guard precedes all metadata reads and bitmap/range allocations.
+        // This guard precedes all metadata reads and allocations.
         // An uninspected input stays on the exact dense traversal path.
         if chunk_count > max_chunks {
             return Self::Dense { len };
         }
-        if chunk_count == 1 {
-            return if candidate(0) {
-                Self::Dense { len }
-            } else {
-                Self::Empty
-            };
-        }
+
         let bits = usize::BITS as usize;
-        let dense_threshold = if chunk_count >= MIN_DENSE_FALLBACK_CHUNKS {
-            chunk_count.div_ceil(2)
-        } else {
-            chunk_count
-        };
-        // Dense prefixes need neither a bitmap nor run bookkeeping.
-        let mut leading = 0;
-        while leading < dense_threshold && candidate(leading) {
-            leading += 1;
-        }
-        if leading == dense_threshold {
-            return Self::Dense { len };
-        }
         let mut chunk_bits = Vec::new();
-        let mut chunks = leading;
-        let mut runs = usize::from(leading != 0);
-        let mut previous_candidate = false;
-        if leading != 0 {
-            chunk_bits.resize(chunk_count.div_ceil(bits), 0usize);
-            for chunk in 0..leading {
-                chunk_bits[chunk / bits] |= 1usize << (chunk % bits);
+        let mut ranges: Vec<CandidateRange> = Vec::new();
+        let mut slots = 0;
+
+        for chunk in 0..chunk_count {
+            if !candidate(chunk) {
+                continue;
             }
-        }
-        // The prefix scan already checked the first non-candidate chunk.
-        for chunk in leading + 1..chunk_count {
-            let is_candidate = candidate(chunk);
-            if is_candidate {
-                chunks += 1;
-                // The remaining chunks cannot change this fallback decision.
-                // Dense iteration still performs every exact tracking check.
-                if chunks >= dense_threshold {
-                    return Self::Dense { len };
-                }
-                if chunk_bits.is_empty() {
-                    chunk_bits.resize(chunk_count.div_ceil(bits), 0usize);
-                }
-                chunk_bits[chunk / bits] |= 1usize << (chunk % bits);
-                runs += usize::from(!previous_candidate);
+
+            if chunk_bits.is_empty() {
+                chunk_bits.resize(chunk_count.div_ceil(bits), 0usize);
             }
-            previous_candidate = is_candidate;
+            chunk_bits[chunk / bits] |= 1usize << (chunk % bits);
+
+            // The last chunk can be shorter than the others.
+            let start = chunk * TRACKING_CHUNK_SIZE;
+            let end = (start + TRACKING_CHUNK_SIZE).min(len);
+            match ranges.last_mut() {
+                Some(previous) if previous.end == start => previous.end = end,
+                _ => ranges.push(CandidateRange {
+                    start,
+                    end,
+                    prefix: slots,
+                }),
+            }
+            slots += end - start;
         }
-        if chunks == 0 {
+
+        if slots == 0 {
             return Self::Empty;
         }
-        let mut ranges = Vec::with_capacity(runs);
-        let mut run_start = None;
-        let mut run_end = 0;
-        let mut slots = 0;
-        // Build ranges from the captured bitmap, without re-reading timestamps.
-        for (word_index, &word) in chunk_bits.iter().enumerate() {
-            let mut remaining = word;
-            while remaining != 0 {
-                let chunk = word_index * bits + remaining.trailing_zeros() as usize;
-                remaining &= remaining - 1;
-                let start = chunk * TRACKING_CHUNK_SIZE;
-                if start != run_end
-                    && let Some(start_of_run) = run_start.take()
-                {
-                    ranges.push(CandidateRange {
-                        start: start_of_run,
-                        end: run_end,
-                        prefix: slots,
-                    });
-                    slots += run_end - start_of_run;
-                }
-                run_start.get_or_insert(start);
-                run_end = (start + TRACKING_CHUNK_SIZE).min(len);
-            }
+        if slots == len {
+            return Self::Dense { len };
         }
-        if let Some(start) = run_start {
-            ranges.push(CandidateRange {
-                start,
-                end: run_end,
-                prefix: slots,
-            });
-            slots += run_end - start;
-        }
+
         Self::Sparse(Arc::new(SparsePlan {
             ranges: ranges.into_boxed_slice(),
             chunk_bits: chunk_bits.into_boxed_slice(),
             len,
             slots,
-            chunks,
         }))
     }
 
@@ -177,18 +129,34 @@ impl TrackingPlan {
         }
     }
 
+    /// Retained storage rows, as half-open ranges in storage order.
+    #[cfg(test)]
+    pub(crate) fn ranges(&self) -> Vec<core::ops::Range<usize>> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::Dense { len } => alloc::vec![0..*len],
+            Self::Sparse(plan) => plan
+                .ranges
+                .iter()
+                .map(|range| range.start..range.end)
+                .collect(),
+        }
+    }
+
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
     }
 
-    /// Relative scan work, not an exact item count or elapsed-time estimate.
+    /// Number of rows in the retained ranges.
+    ///
+    /// It's an upper bound on the number of items the plan's storage can yield.
     #[inline]
-    pub(crate) fn scan_cost(&self) -> usize {
+    pub(crate) fn retained_rows(&self) -> usize {
         match self {
             Self::Empty => 0,
-            Self::Dense { len } => len.saturating_add(len.div_ceil(TRACKING_CHUNK_SIZE)),
-            Self::Sparse(plan) => plan.slots.saturating_add(plan.chunks),
+            Self::Dense { len } => *len,
+            Self::Sparse(plan) => plan.slots,
         }
     }
 
@@ -244,6 +212,8 @@ impl TrackingPlan {
 }
 
 #[cfg(test)]
+// Single retained ranges are the expected plans, not mistyped arrays.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -297,30 +267,103 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn dense_threshold_stops_metadata_reads_without_changing_the_policy() {
-        for chunk_count in [2usize, 31, 32, 33, 782] {
-            let threshold = if chunk_count < 32 {
-                chunk_count
-            } else {
-                chunk_count.div_ceil(2)
-            };
-            let mut reads = 0;
-            let plan = TrackingPlan::build(chunk_count * 64 - 1, |_| {
-                reads += 1;
-                true
-            });
-            assert!(matches!(plan, TrackingPlan::Dense { .. }));
-            assert_eq!(reads, threshold);
+    /// Builds a plan for `len` rows and counts the chunk metadata reads.
+    fn build_counting(len: usize, candidate: impl Fn(usize) -> bool) -> (TrackingPlan, usize) {
+        let mut reads = 0;
+        let plan = TrackingPlan::build(len, |chunk| {
+            reads += 1;
+            candidate(chunk)
+        });
 
-            let mut reads = 0;
-            let plan = TrackingPlan::build(chunk_count * 64 - 1, |chunk| {
-                reads += 1;
-                chunk < threshold - 1
-            });
-            assert_eq!(reads, chunk_count);
-            assert!(!matches!(plan, TrackingPlan::Dense { .. }));
-        }
+        (plan, reads)
+    }
+
+    /// Asserts that a storage without rows retains nothing and reads no metadata.
+    #[test]
+    fn zero_rows() {
+        let (plan, reads) = build_counting(0, |_| true);
+
+        assert!(plan.ranges().is_empty());
+        assert_eq!(plan.retained_rows(), 0);
+        assert_eq!(reads, 0);
+    }
+
+    /// Asserts that a storage whose chunks are all old reads each chunk once and retains nothing.
+    #[test]
+    fn all_old() {
+        let (plan, reads) = build_counting(4096, |_| false);
+
+        assert!(plan.is_empty());
+        assert!(plan.ranges().is_empty());
+        assert_eq!(plan.retained_rows(), 0);
+        assert_eq!(reads, 64);
+    }
+
+    /// Asserts that a storage whose chunks are all eligible reads each chunk once and keeps
+    /// full coverage, costing its length.
+    #[test]
+    fn all_eligible() {
+        let (plan, reads) = build_counting(4096, |_| true);
+
+        assert!(matches!(plan, TrackingPlan::Dense { len: 4096 }));
+        assert_eq!(plan.ranges(), [0..4096]);
+        assert_eq!(plan.retained_rows(), 4096);
+        assert_eq!(reads, 64);
+    }
+
+    /// Asserts that the first half of 64 chunks being eligible coalesces into a single range
+    /// instead of falling back to the whole storage.
+    #[test]
+    fn half_prefix() {
+        let (plan, reads) = build_counting(4096, |chunk| chunk < 32);
+
+        assert_eq!(plan.ranges(), [0..2048]);
+        assert_eq!(plan.retained_rows(), 2048);
+        assert_eq!(reads, 64);
+    }
+
+    /// Asserts that every other chunk out of 64 being eligible keeps 32 separate ranges.
+    #[test]
+    fn half_alternating() {
+        let (plan, reads) = build_counting(4096, |chunk| chunk % 2 == 0);
+
+        let expected: Vec<_> = (0..32).map(|i| i * 128..i * 128 + 64).collect();
+        assert_eq!(plan.ranges(), expected);
+        assert_eq!(plan.retained_rows(), 2048);
+        assert_eq!(reads, 64);
+    }
+
+    /// Asserts that a retained final chunk shorter than 64 rows is clipped to the storage length,
+    /// alone or coalesced with the chunk before it.
+    #[test]
+    fn short_final_chunk() {
+        let (plan, _) = build_counting(130, |chunk| chunk == 2);
+        assert_eq!(plan.ranges(), [128..130]);
+        assert_eq!(plan.retained_rows(), 2);
+
+        let (plan, _) = build_counting(130, |chunk| chunk != 0);
+        assert_eq!(plan.ranges(), [64..130]);
+        assert_eq!(plan.retained_rows(), 66);
+    }
+
+    /// Asserts that a short final chunk doesn't prevent full coverage.
+    #[test]
+    fn short_final_chunk_dense() {
+        let (plan, _) = build_counting(130, |_| true);
+
+        assert!(matches!(plan, TrackingPlan::Dense { len: 130 }));
+        assert_eq!(plan.retained_rows(), 130);
+    }
+
+    /// Asserts that an eligible chunk after the point where the previous half-density cutoff
+    /// stopped reading is still read and retained as its own range.
+    #[test]
+    fn late_chunk() {
+        let (plan, reads) = build_counting(4096, |chunk| chunk < 32 || chunk == 63);
+
+        assert_eq!(plan.ranges(), [0..2048, 4032..4096]);
+        assert_eq!(plan.retained_rows(), 2112);
+        assert_eq!(reads, 64);
     }
 
     #[test]

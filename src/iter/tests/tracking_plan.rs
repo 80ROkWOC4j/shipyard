@@ -78,6 +78,35 @@ fn sparse_captain_and_balanced_split() {
     assert_eq!(forced.ids().collect::<Vec<_>>(), [ids[4095], ids[3904]]);
 }
 
+/// Asserts that a tracking filter retaining 128 of its 256 rows captains over a 129-row view.
+/// The previous cost added one per retained chunk, 130, and would have picked the view.
+#[test]
+fn retained_rows_win_captain() {
+    let mut world = World::new_for_test();
+    let ids: Vec<_> = (0..256)
+        .map(|i| {
+            if i < 129 {
+                world.add_entity((A(i as u32), Tracked(i)))
+            } else {
+                world.add_entity((Tracked(i),))
+            }
+        })
+        .collect();
+    world.clear_all_inserted_and_modified();
+    world.run(|_: View<'_, Tracked>| {});
+    {
+        let mut tracked = world.borrow::<ViewMut<'_, Tracked>>().unwrap();
+        for i in [64, 200] {
+            (&mut tracked).get(ids[i]).unwrap().0 += 1;
+        }
+    }
+    let (a, tracked) = world.borrow::<(View<'_, A>, View<'_, Tracked>)>().unwrap();
+
+    let iter = (&a, tracked.modified()).iter();
+    assert_eq!(iter.shiperator.single_captain, 1);
+    assert_eq!(iter.ids().collect::<Vec<_>>(), [ids[64]]);
+}
+
 #[test]
 fn forced_driver_bounds_planning_and_empty_join() {
     let mut world = World::new_for_test();
@@ -167,7 +196,8 @@ fn or_splits_weighted_follow_ups_and_omits_empty_branches() {
         .chain([ids[65], ids[640], ids[1299]])
         .collect::<Vec<_>>();
     let iter = query();
-    assert!(iter.dense_candidates);
+    // The inserted half is retained as one range instead of the whole storage.
+    assert!(!iter.dense_candidates);
     assert_eq!(query().ids().collect::<Vec<_>>(), expected);
     let total = iter.candidate_work().unwrap();
     let (left, right) = iter.split_remaining();

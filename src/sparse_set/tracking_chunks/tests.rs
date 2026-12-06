@@ -589,3 +589,34 @@ fn summary_query_finds_late_mutations_and_rows_moved_after_invalidation() {
     );
     check(&world);
 }
+
+/// Asserts that a whole-storage modification mark newer than the query makes the tracking plan
+/// keep the full range, even though none of the chunk timestamps it would otherwise read are
+/// newer than the query.
+#[test]
+fn tracking_plan_whole_mark() {
+    let mut world = World::new_for_test();
+    world.bulk_add_entity((0..130).map(|i| (Tracked(i),)));
+    world.clear_all_inserted_and_modified();
+    {
+        let mut view = world.borrow::<ViewMut<'_, Tracked>>().unwrap();
+        (&mut view).iter().for_each(|mut tracked| tracked.0 += 1);
+    }
+
+    let view = world.borrow::<View<'_, Tracked>>().unwrap();
+    let last = TrackingTimestamp::origin();
+    assert!(view.modification_summary.all_changed(last));
+    assert!(
+        view.modification_summary
+            .chunks
+            .iter()
+            .all(|chunk| !chunk.changed_since(last))
+    );
+
+    let plan = view.sparse_set.tracking_plan::<track::All, false, true>(
+        view.last_insertion,
+        last,
+        usize::MAX,
+    );
+    assert!(matches!(plan, TrackingPlan::Dense { len: 130 }));
+}

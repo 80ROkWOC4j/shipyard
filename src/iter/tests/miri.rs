@@ -414,6 +414,44 @@ fn tracking_filter() {
     }
 }
 
+/// Asserts that a tracked walk split at its follow-up, after `next` consumed a row, hands out
+/// distinct mutable items: the consumed prefix, the right half's and the left half's are held
+/// at once, then written.
+#[test]
+fn tracked_split_mut() {
+    let mut world = World::new_for_test();
+    let e: Vec<EntityId> = (0..129).map(|i| world.add_entity(Tracked(i))).collect();
+    world.clear_all_inserted_and_modified();
+    world.run(|_: View<'_, Tracked, track::All>| {});
+    {
+        let mut tracked = world.borrow::<ViewMut<'_, Tracked, track::All>>().unwrap();
+        for i in [0, 1, 128] {
+            (&mut tracked).get(e[i]).unwrap().0 += 0;
+        }
+    }
+
+    let mut tracked = world.borrow::<ViewMut<'_, Tracked, track::All>>().unwrap();
+    let mut iter = tracked.modified_mut().iter();
+    let mut items: Vec<_> = iter.by_ref().take(1).collect();
+    // Rows 1..64 are left in the first chunk, row 128's chunk is the follow-up.
+    let (left, right) = iter.split_remaining();
+    let right = right.expect("the follow-up starts a cut");
+    assert_eq!((left.cursor.len(), right.cursor.len()), (63, 1));
+
+    items.extend(right);
+    items.extend(left);
+    assert_eq!(items.len(), 3);
+    for item in &mut items {
+        item.0 += 100;
+    }
+    drop(items);
+
+    for i in [0, 1, 128] {
+        assert_eq!(tracked[e[i]].0, i as u32 + 100);
+    }
+    assert_eq!(tracked[e[64]].0, 64);
+}
+
 /// Asserts that grouped walks over aligned, damaged and unevaluated regions, where coverage
 /// rejects what earlier walks own, yield every entity once. Mutable items of every segment are
 /// held until the end, then written.

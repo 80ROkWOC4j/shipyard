@@ -351,25 +351,17 @@ macro_rules! impl_shiperator_output {
         impl<$($type: Shiperator),+> Shiperator for Mixed<($($type,)+)> {
             type Out = ($($type::Out,)+);
             type Index = ($($type::Index,)+);
-            const HAS_CANDIDATE_PLAN: bool = false $(|| $type::HAS_CANDIDATE_PLAN)+;
-
             fn has_no_candidates(&self) -> bool { false $(|| self.shiperator.$index.has_no_candidates())+ }
 
             #[inline]
-            unsafe fn candidate_count(&self, start: usize, end: usize) -> usize {
+            fn tracked_segment_start(&self) -> Option<usize> {
+                // Captains share the segment's local indices. Tracking filters are only ever
+                // the single captain of an ordinary walk, grouped walks never involve them.
                 $(if self.captain_mask & (1 << $index) != 0 {
-                    // SAFE: Active children share this segment's local indices.
-                    return unsafe { self.shiperator.$index.candidate_count(start, end) };
+                    return self.shiperator.$index.tracked_segment_start();
                 })+
-                end - start
-            }
-            #[inline]
-            unsafe fn candidate_split_at(&self, start: usize, end: usize, count: usize) -> usize {
-                $(if self.captain_mask & (1 << $index) != 0 {
-                    // SAFE: This is the child whose candidates we count.
-                    return unsafe { self.shiperator.$index.candidate_split_at(start, end, count) };
-                })+
-                start + count
+
+                None
             }
 
             #[inline]

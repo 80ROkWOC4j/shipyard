@@ -1,6 +1,7 @@
 use crate::component::Component;
 use crate::entity_id::EntityId;
 use crate::iter::Shiperator;
+use crate::iter::planned_tracking::TrackingFilter;
 use crate::iter::{EntityCursor, SegmentEntry, SegmentRow};
 use crate::sparse_set::{FullRawWindow, FullRawWindowMut};
 use crate::tracking::{
@@ -20,6 +21,16 @@ macro_rules! impl_tracking_filter {
         impl_tracking_filter!(@window $filter, $capability, $is_tracked, FullRawWindowMut);
     )+};
     (@window $filter: ident, $capability: ident, $is_tracked: ident, $window: ident) => {
+        impl<'tmp, T: Component, Track: $capability> TrackingFilter for $filter<$window<'tmp, T, Track>>
+        where
+            $window<'tmp, T, Track>: Shiperator<Index = usize>,
+        {
+            #[inline]
+            fn segment_start(&self) -> usize {
+                self.0.segment_start
+            }
+        }
+
         impl<'tmp, T: Component, Track: $capability> Shiperator for $filter<$window<'tmp, T, Track>>
         where
             $window<'tmp, T, Track>: Shiperator<Index = usize>,

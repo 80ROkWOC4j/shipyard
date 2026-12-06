@@ -26,9 +26,6 @@ pub trait Shiperator {
     /// This is often `usize` or a tuple of `usize` for multiple storages.
     type Index;
 
-    /// Enables candidate-weighted splitting. Defaults to counting segment rows.
-    const HAS_CANDIDATE_PLAN: bool = false;
-
     /// Whether a required input proves this entire query empty.
     /// Unknown inputs keep the default `false`; optional and negated inputs cannot prove it.
     #[inline]
@@ -67,25 +64,19 @@ pub trait Shiperator {
         Self::get_data
     }
 
-    /// Counts candidate slots, before exact matching, in the current segment's range.
-    /// Counts must be additive across subranges and identical for clones.
+    /// Returns the storage row of the current segment's local index 0 when a tracking filter
+    /// drives the segment, `None` otherwise.
     ///
-    /// ### Safety
-    /// The range belongs to the installed segment, whose plan must stay alive.
-    #[inline]
-    unsafe fn candidate_count(&self, start: usize, end: usize) -> usize {
-        end - start
-    }
-
-    /// Splits a range after `count` candidate slots. Must return an index in `start..=end`.
-    /// Both halves keep exactly the candidate counts reported by `candidate_count`.
+    /// Tracked walks only hold whole retained chunks, splits cut them at 64-row storage
+    /// boundaries instead of arbitrary rows.
     ///
-    /// ### Safety
-    /// The range belongs to the installed segment, its plan stays alive, and `count`
-    /// does not exceed its candidate count.
+    /// ### Implementations
+    ///
+    /// Composite nodes forward their captain's answer. It only describes the installed state,
+    /// it must not access component data.
     #[inline]
-    unsafe fn candidate_split_at(&self, start: usize, _end: usize, count: usize) -> usize {
-        start + count
+    fn tracked_segment_start(&self) -> Option<usize> {
+        None
     }
 
     /// Returns the number of nodes in this Shiperator's tree, itself included.

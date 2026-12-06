@@ -7,28 +7,15 @@ use crate::or::{OneOfTwo, OrWindow};
 impl<T: Shiperator, U: Shiperator> Shiperator for OrWindow<(T, U)> {
     type Out = OneOfTwo<T::Out, U::Out>;
     type Index = OneOfTwo<T::Index, U::Index>;
-    const HAS_CANDIDATE_PLAN: bool = T::HAS_CANDIDATE_PLAN || U::HAS_CANDIDATE_PLAN;
     fn has_no_candidates(&self) -> bool {
         self.storages.0.has_no_candidates() && self.storages.1.has_no_candidates()
     }
+
     #[inline]
-    unsafe fn candidate_count(&self, start: usize, end: usize) -> usize {
-        // SAFE: The active branch drives this segment.
-        unsafe {
-            match self.branch {
-                OrBranch::A => self.storages.0.candidate_count(start, end),
-                OrBranch::B => self.storages.1.candidate_count(start, end),
-            }
-        }
-    }
-    #[inline]
-    unsafe fn candidate_split_at(&self, start: usize, end: usize, count: usize) -> usize {
-        // SAFE: Counts and splits use the same active branch.
-        unsafe {
-            match self.branch {
-                OrBranch::A => self.storages.0.candidate_split_at(start, end, count),
-                OrBranch::B => self.storages.1.candidate_split_at(start, end, count),
-            }
+    fn tracked_segment_start(&self) -> Option<usize> {
+        match self.branch {
+            OrBranch::A => self.storages.0.tracked_segment_start(),
+            OrBranch::B => self.storages.1.tracked_segment_start(),
         }
     }
 

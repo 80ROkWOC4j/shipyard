@@ -2,6 +2,12 @@ use super::plan::{NodeKind, NodeState, PlanBuilder};
 use super::{EntityCursor, RawEntityIdAccess, SegmentEntry, SegmentRow, Shiperator};
 use crate::{EntityId, sparse_set::tracking_plan::TrackingPlan};
 
+/// A tracking filter over a single window.
+pub(crate) trait TrackingFilter: Shiperator {
+    /// Returns the storage row of the window's current segment start.
+    fn segment_start(&self) -> usize;
+}
+
 /// A tracking filter driven by the storage rows its chunk summaries retain.
 ///
 /// As a captain, it only walks the retained rows: its construction installs them as the
@@ -55,7 +61,7 @@ pub(crate) fn retained_entities(
     (first.start, entities)
 }
 
-impl<S: Shiperator> Shiperator for PlannedTracking<S> {
+impl<S: TrackingFilter> Shiperator for PlannedTracking<S> {
     type Out = S::Out;
     type Index = S::Index;
 
@@ -71,6 +77,10 @@ impl<S: Shiperator> Shiperator for PlannedTracking<S> {
     unsafe fn enter_segment(&mut self, entry: &mut SegmentEntry<'_>) {
         // SAFE: The wrapper preserves its filter's layout and segment state.
         unsafe { self.inner.enter_segment(entry) };
+    }
+    #[inline]
+    fn tracked_segment_start(&self) -> Option<usize> {
+        Some(self.inner.segment_start())
     }
     #[inline]
     fn sail_time(&self) -> usize {

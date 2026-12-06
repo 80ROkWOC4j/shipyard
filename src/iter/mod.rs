@@ -41,7 +41,7 @@ pub use with_id::WithId;
 
 use crate::component::Component;
 use crate::entity_id::EntityId;
-use crate::sparse_set::{FullRawWindow, FullRawWindowMut};
+use crate::sparse_set::{FullRawWindow, FullRawWindowMut, TRACKING_CHUNK_SIZE};
 use crate::tracking::Tracking;
 use core::iter::FusedIterator;
 use plan::{FollowUpCut, SegmentSchedule};
@@ -241,93 +241,22 @@ impl<S: Clone> Shiper<S> {
 }
 
 impl<S: Shiperator + Clone> Shiper<S> {
-    /// Counts planned candidate slots without touching component data.
-    #[inline]
-    pub(crate) fn candidate_work(&self) -> Option<usize> {
-        if !S::HAS_CANDIDATE_PLAN {
-            return self.remaining_candidates();
-        }
-        let start = self.cursor.local_index();
-        // SAFE: The cursor and all follow-ups belong to the plans we keep alive.
-        let mut count = unsafe {
-            self.shiperator
-                .candidate_count(start, start + self.cursor.len())
-        };
-        if let Some(schedule) = &self.schedule
-            && schedule.has_follow_ups()
-        {
-            let mut shiperator = self.shiperator.clone();
-            for segment in schedule.follow_ups() {
-                let mut entry = SegmentEntry::new(schedule.plan(), &segment);
-                // SAFE: Each row was built for this tree and the schedule keeps it alive.
-                unsafe { shiperator.enter_segment(&mut entry) };
-                count = count.checked_add(unsafe {
-                    shiperator.candidate_count(0, segment.cursor().len())
-                })?;
-            }
-        }
-        Some(count)
-    }
-
-    /// Maps a candidate-work rank back to the ordinary cursor/schedule cut.
-    fn split_planned(mut self, count: usize) -> (Self, Option<Self>) {
-        let start = self.cursor.local_index();
-        let end = start + self.cursor.len();
-        // SAFE: This is our installed segment and its remaining range.
-        let current = unsafe { self.shiperator.candidate_count(start, end) };
-        if count <= current {
-            // SAFE: `count` is within the current segment's candidate count.
-            let cut = unsafe { self.shiperator.candidate_split_at(start, end, count) };
-            let (left, right) = self.split_current_segment_at(cut - start);
-            return (left, Some(right));
-        }
-        let mut wanted = count - current;
-        let mut raw_prefix = 0;
-        let schedule = self
-            .schedule
-            .as_ref()
-            .expect("remaining work has follow-ups");
-        let mut shiperator = self.shiperator.clone();
-        let mut cut = None;
-        for segment in schedule.follow_ups() {
-            let mut entry = SegmentEntry::new(schedule.plan(), &segment);
-            // SAFE: The schedule keeps this matching row alive.
-            unsafe { shiperator.enter_segment(&mut entry) };
-            let len = segment.cursor().len();
-            // SAFE: The segment was just installed.
-            let work = unsafe { shiperator.candidate_count(0, len) };
-            if wanted <= work {
-                // SAFE: The requested rank is within this segment.
-                cut = Some(raw_prefix + unsafe { shiperator.candidate_split_at(0, len, wanted) });
-                break;
-            }
-            wanted -= work;
-            raw_prefix += len;
-        }
-        let right = self.split_follow_ups_at(cut.expect("a midpoint lies within remaining work"));
-        (self, Some(right))
-    }
-
     /// Splits the candidates left, follow-ups included, near their middle.
     ///
-    /// With `n` candidates left, the left half keeps the first `floor(n / 2)` and the right half
-    /// gets the rest. When the cut falls in a follow-up, the right half starts there and the left
-    /// half keeps the part of that segment before the cut.\
-    /// Returns `self` unchanged with `None` when fewer than 2 candidates are left.
+    /// Tracked walks are split by retained chunks, see [`split_tracked`](Shiper::split_tracked).    /// Other walks are split by candidates: with `n` candidates left, the left half keeps the
+    /// first `floor(n / 2)` and the right half gets the rest. When the cut falls in a follow-up,
+    /// the right half starts there and the left half keeps the part of that segment before
+    /// the cut. Returns `self` unchanged with `None` when fewer than 2 candidates are left.
     ///
     /// Splitting installs state and may mark tracking bounds. It doesn't read any entity,
     /// create any item or call any consumer.
     #[inline]
     #[cfg_attr(not(feature = "parallel"), allow(dead_code))]
     pub(crate) fn split_remaining(mut self) -> (Self, Option<Self>) {
-        if S::HAS_CANDIDATE_PLAN
-            && let Some(total) = self.candidate_work()
-        {
-            if total < 2 {
-                return (self, None);
-            }
-            return self.split_planned(total / 2);
+        if let Some(segment_start) = self.shiperator.tracked_segment_start() {
+            return self.split_tracked(segment_start);
         }
+
         let current_len = self.cursor.len();
         let Some(total) = self.remaining_candidates() else {
             // We can't count every candidate, but the current segment alone still splits correctly.
@@ -346,6 +275,64 @@ impl<S: Shiperator + Clone> Shiper<S> {
 
         // `middle < total`, so the follow-ups keep at least one candidate after the cut.
         let right = self.split_follow_ups_at(middle - current_len);
+
+        (self, Some(right))
+    }
+
+    /// Splits a tracked walk near the middle of the chunks it has left.
+    ///
+    /// `segment_start` is the storage row of the current segment's local index 0.    /// Cuts are 64-row storage boundaries inside a segment or the start of a follow-up, so each
+    /// half holds whole chunks, besides a chunk partially consumed by `next` and a short final
+    /// chunk. Returns `self` unchanged with `None` when the walk has no such cut left.
+    fn split_tracked(mut self, segment_start: usize) -> (Self, Option<Self>) {
+        // Storage rows of the candidates left in the current segment. `next` may have consumed
+        // part of a chunk, boundaries stay where the storage puts them.
+        let start = segment_start + self.cursor.local_index();
+        let end = start + self.cursor.len();
+        let current_chunks = chunks_between(start, end);
+
+        // Follow-ups start at their segment's first row, the start of a retained range for
+        // tracked segments. Untracked follow-ups of an `Or` are cut every 64 rows too.
+        let follow_up_lens = || {
+            self.schedule
+                .iter()
+                .flat_map(SegmentSchedule::follow_ups)
+                .map(|segment| segment.len())
+        };
+        let follow_up_chunks: usize = follow_up_lens()
+            .map(|len| len.div_ceil(TRACKING_CHUNK_SIZE))
+            .sum();
+
+        let total = current_chunks + follow_up_chunks;
+        if total < 2 {
+            return (self, None);
+        }
+
+        let middle = total / 2;
+        if middle < current_chunks {
+            // `0 < middle < current_chunks`, so the boundary is inside the current rows.
+            let boundary = (start / TRACKING_CHUNK_SIZE + middle) * TRACKING_CHUNK_SIZE;
+            let (left, right) = self.split_current_segment_at(boundary - start);
+
+            return (left, Some(right));
+        }
+
+        // We skip the follow-ups the left half keeps whole, the cut is then the start of the
+        // next one or a boundary inside it.
+        let mut chunks_left = middle - current_chunks;
+        let mut rows_before = 0;
+        for len in follow_up_lens() {
+            let chunks = len.div_ceil(TRACKING_CHUNK_SIZE);
+            if chunks_left < chunks {
+                break;
+            }
+
+            chunks_left -= chunks;
+            rows_before += len;
+        }
+
+        // `middle < total`, so the cut leaves at least one chunk to the right half.
+        let right = self.split_follow_ups_at(rows_before + chunks_left * TRACKING_CHUNK_SIZE);
 
         (self, Some(right))
     }
@@ -420,6 +407,15 @@ impl<S> Shiper<S> {
 
         Some(self.cursor.len())
     }
+}
+
+/// Returns the number of 64-row storage chunks rows `start..end` touch.
+fn chunks_between(start: usize, end: usize) -> usize {
+    if start == end {
+        return 0;
+    }
+
+    end.div_ceil(TRACKING_CHUNK_SIZE) - start / TRACKING_CHUNK_SIZE
 }
 
 /// Returns `true` when every candidate of `entities`, follow-ups included, yields an item.

@@ -4,11 +4,11 @@ use crate::iter::plan::{NodeState, OrBranch};
 use crate::{Component, EntityId, Get, IntoIter, View, ViewMut, World, track};
 use alloc::vec::Vec;
 
-struct Tracked(usize);
+pub(super) struct Tracked(pub(super) usize);
 impl Component for Tracked {
     type Tracking = track::All;
 }
-struct Other;
+pub(super) struct Other;
 impl Component for Other {
     type Tracking = track::All;
 }
@@ -63,11 +63,11 @@ fn sparse_captain_and_balanced_split() {
     let (a, tracked) = world.borrow::<(View<'_, A>, View<'_, Tracked>)>().unwrap();
     let iter = (&a, tracked.modified()).iter();
     assert_eq!(iter.shiperator.single_captain, 1);
-    assert_eq!(iter.candidate_work(), Some(128));
+    assert_eq!(iter.remaining_candidates(), Some(128));
     let (left, right) = iter.split_remaining();
     let right = right.unwrap();
-    assert_eq!(left.candidate_work(), Some(64));
-    assert_eq!(right.candidate_work(), Some(64));
+    assert_eq!(left.remaining_candidates(), Some(64));
+    assert_eq!(right.remaining_candidates(), Some(64));
     assert_eq!(
         left.ids().chain(right.ids()).collect::<Vec<_>>(),
         [ids[3904], ids[4095]]
@@ -75,7 +75,7 @@ fn sparse_captain_and_balanced_split() {
     let reversed: Vec<_> = ids.iter().rev().copied().collect();
     let forced = (&reversed[..], tracked.modified()).iter();
     assert_eq!(forced.shiperator.single_captain, 0);
-    assert_eq!(forced.candidate_work(), Some(ids.len()));
+    assert_eq!(forced.remaining_candidates(), Some(ids.len()));
     assert_eq!(forced.ids().collect::<Vec<_>>(), [ids[4095], ids[3904]]);
 }
 
@@ -201,11 +201,11 @@ fn or_splits_weighted_follow_ups_and_omits_empty_branches() {
     // the chunk holding row 1300.
     assert_eq!(iter.cursor.len(), 2600 - 1280);
     assert_eq!(query().ids().collect::<Vec<_>>(), expected);
-    let total = iter.candidate_work().unwrap();
+    // 21 inserted chunks then 3 single chunk follow-ups, the left half keeps 12 chunks.
     let (left, right) = iter.split_remaining();
     let right = right.unwrap();
-    assert_eq!(left.candidate_work(), Some(total / 2));
-    assert_eq!(right.candidate_work(), Some(total - total / 2));
+    assert_eq!(left.remaining_candidates(), Some(12 * 64));
+    assert_eq!(right.remaining_candidates(), Some(2600 - 2048 + 64 + 64 + 20));
     assert_eq!(left.ids().chain(right.ids()).collect::<Vec<_>>(), expected);
     #[cfg(feature = "parallel")]
     {
@@ -271,7 +271,7 @@ fn retained_chunk_runs() {
 
 /// Returns a world with `len` entities holding `Tracked(i)` and `A(i)`, where only the
 /// components of `modified` rows are modified since the last clear.
-fn modified_rows(len: usize, modified: &[usize]) -> (World, Vec<EntityId>) {
+pub(super) fn modified_rows(len: usize, modified: &[usize]) -> (World, Vec<EntityId>) {
     let mut world = World::new_for_test();
     let ids: Vec<_> = (0..len)
         .map(|i| world.add_entity((A(i as u32), Tracked(i))))

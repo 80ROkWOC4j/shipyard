@@ -80,6 +80,21 @@ fn bench(c: &mut Criterion) {
                 (&mut pos, &vel).iter().for_each(|(mut p, v)| p.0 += v.0);
             })
         });
+        c.bench_function(&format!("mixed/{name}/with_id"), |b| {
+            b.iter(|| {
+                let (mut pos, vel) = world.borrow::<(ViewMut<Pos>, View<Vel>)>().unwrap();
+                (&mut pos, &vel)
+                    .iter()
+                    .with_id()
+                    .for_each(|(id, (mut p, v))| p.0 += v.0 + id.index());
+            })
+        });
+        c.bench_function(&format!("mixed/{name}/read_fold"), |b| {
+            b.iter(|| {
+                let (pos, vel) = world.borrow::<(View<Pos>, View<Vel>)>().unwrap();
+                black_box((&pos, &vel).iter().fold(0, |sum, (p, v)| sum + p.0 + v.0));
+            })
+        });
         c.bench_function(&format!("mixed/{name}/read_only"), |b| {
             b.iter(|| {
                 let (mut pos, vel) = world.borrow::<(ViewMut<Pos>, View<Vel>)>().unwrap();

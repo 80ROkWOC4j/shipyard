@@ -203,13 +203,15 @@ const RUN_CHUNKS: usize = 512;
 /// Rows in the run layouts' storage, the same as `fragmented`'s.
 const RUN_ROWS: usize = 65_536;
 /// Run lengths in chunks: every run of retained chunks is followed by a gap of the same length.
-/// 1 is the `fragmented` fixture (512 ranges), 512 is a single range.
-const RUN_LENGTHS: [usize; 5] = [1, 4, 16, 64, 512];
+/// 1 is the `fragmented` fixture (512 input runs, bridged into a single range), 2 is the
+/// two-hot, two-cold layout (256 input runs, 256 ranges) and 512 is a single range.
+const RUN_LENGTHS: [usize; 6] = [1, 2, 4, 16, 64, 512];
 
 /// Builds the `fragmented` fixture with its retained chunks grouped in runs of `run_len`.
 ///
 /// Storage length, number of retained chunks and number of exact matches don't depend on
-/// `run_len`, only the number of retained ranges does.
+/// `run_len`, only the number of runs does. Runs separated by a single skipped chunk are bridged
+/// into one traversal range, runs separated by two or more skipped chunks stay separate.
 fn run_world(run_len: usize) -> (World, usize) {
     let mut world = World::new();
     let ids: Vec<_> = (0..RUN_ROWS)
@@ -262,7 +264,7 @@ fn construction(c: &mut Criterion) {
 
 /// The `fragmented` query on each run layout, in the Rayon pools.
 ///
-/// The name is the number of retained ranges.
+/// The name is the number of eligible runs in the input, not the number of traversal ranges.
 fn runs(c: &mut Criterion) {
     for threads in [1, 16] {
         let pool = rayon::ThreadPoolBuilder::new()

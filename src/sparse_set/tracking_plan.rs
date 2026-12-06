@@ -14,7 +14,8 @@ pub(crate) enum TrackingPlan {
     /// Some rows are retained.
     ///
     /// `first` followed by `rest` are nonempty ranges, in storage order, and separated by at least
-    /// one rejected chunk. `rows` is the sum of their lengths, smaller than the storage's length.
+    /// two rejected chunks, a lone rejected chunk between two retained ones is retained too.
+    /// `rows` is the sum of their lengths, smaller than the storage's length.
     ///
     /// `rest` doesn't allocate when a single run is retained.
     Sparse {
@@ -33,6 +34,7 @@ impl TrackingPlan {
     /// Builds the plan of a `len` rows storage, retaining each chunk `candidate` accepts.
     ///
     /// `candidate` must return true for missing/uncertain chunk metadata.
+    /// A single chunk that `candidate` rejects between two it accepts is retained anyway.
     /// It's called once per chunk, in order, unless the storage has more than `max_chunks`
     /// chunks. That storage isn't inspected and keeps its full length.
     pub(crate) fn build_with_budget(
@@ -64,17 +66,22 @@ impl TrackingPlan {
             // The last chunk can be shorter than the others.
             let start = chunk * TRACKING_CHUNK_SIZE;
             let end = (start + TRACKING_CHUNK_SIZE).min(len);
-            rows += end - start;
 
             let Some(first) = &mut first else {
+                rows += end - start;
                 first = Some(start..end);
                 continue;
             };
 
+            // A single rejected chunk isn't worth a segment of its own, we walk it with its
+            // neighbors. Its rows still go through the per-row checks, they just can't match.
+            // The rejected chunk is followed by this one so it's never the short final chunk.
             let previous = rest.last_mut().unwrap_or(first);
-            if previous.end == start {
+            if start - previous.end <= TRACKING_CHUNK_SIZE {
+                rows += end - previous.end;
                 previous.end = end;
             } else {
+                rows += end - start;
                 rest.push(start..end);
             }
         }
@@ -130,20 +137,29 @@ mod tests {
     use super::*;
 
     /// Asserts that, for every subset of the chunks of a 257 rows storage, the retained ranges
-    /// hold exactly the rows of the accepted chunks, with adjacent chunks coalesced.
+    /// hold exactly the rows of the accepted chunks and of every lone rejected chunk between two
+    /// accepted ones, with the chunks next to each other coalesced.
     #[test]
     fn every_chunk_mask() {
         let len = 257;
         for mask in 0..32 {
             let plan = TrackingPlan::build(len, |chunk| mask & (1 << chunk) != 0);
-            let expected: Vec<_> = (0..len).filter(|i| mask & (1 << (i / 64)) != 0).collect();
+            let accepted = |chunk: usize| mask & (1 << chunk) != 0;
+            let expected: Vec<_> = (0..len)
+                .filter(|i| {
+                    let chunk = i / 64;
+                    let bridged = chunk > 0 && accepted(chunk - 1) && accepted(chunk + 1);
+
+                    accepted(chunk) || bridged
+                })
+                .collect();
 
             let ranges = plan.ranges();
             let rows: Vec<_> = ranges.iter().cloned().flatten().collect();
             assert_eq!(rows, expected);
             assert_eq!(plan.retained_rows(), expected.len());
             for pair in ranges.windows(2) {
-                assert!(pair[0].end < pair[1].start);
+                assert!(pair[0].end + 64 < pair[1].start);
             }
         }
     }
@@ -219,15 +235,57 @@ mod tests {
         assert_eq!(reads, 64);
     }
 
-    /// Asserts that every other chunk out of 64 being eligible keeps 32 separate ranges.
+    /// Asserts that every other chunk out of 64 being eligible bridges each lone rejected chunk,
+    /// leaving a single range that stops at the last eligible chunk.
     #[test]
     fn half_alternating() {
         let (plan, reads) = build_counting(4096, |chunk| chunk % 2 == 0);
 
-        let expected: Vec<_> = (0..32).map(|i| i * 128..i * 128 + 64).collect();
-        assert_eq!(plan.ranges(), expected);
-        assert_eq!(plan.retained_rows(), 2048);
+        assert_eq!(plan.ranges(), [0..4032]);
+        assert_eq!(plan.retained_rows(), 4032);
         assert_eq!(reads, 64);
+    }
+
+    /// Asserts that every third chunk out of 63 being eligible keeps 21 separate ranges,
+    /// since two rejected chunks separate each pair.
+    #[test]
+    fn third_alternating() {
+        let (plan, reads) = build_counting(4032, |chunk| chunk % 3 == 0);
+
+        let expected: Vec<_> = (0..21).map(|i| i * 192..i * 192 + 64).collect();
+        assert_eq!(plan.ranges(), expected);
+        assert_eq!(plan.retained_rows(), 1344);
+        assert_eq!(reads, 63);
+    }
+
+    /// Asserts that a single rejected chunk between two eligible ones is retained, alone and
+    /// chained through several gaps, while a rejected chunk at either end isn't.
+    #[test]
+    fn one_chunk_gap() {
+        let (plan, _) = build_counting(256, |chunk| chunk == 0 || chunk == 2);
+        assert_eq!(plan.ranges(), [0..192]);
+        assert_eq!(plan.retained_rows(), 192);
+
+        let (plan, _) = build_counting(384, |chunk| chunk % 2 == 0);
+        assert_eq!(plan.ranges(), [0..320]);
+        assert_eq!(plan.retained_rows(), 320);
+    }
+
+    /// Asserts that two rejected chunks between two eligible ones keep them in separate ranges.
+    #[test]
+    fn two_chunk_gap() {
+        let (plan, _) = build_counting(256, |chunk| chunk == 0 || chunk == 3);
+
+        assert_eq!(plan.ranges(), [0..64, 192..256]);
+        assert_eq!(plan.retained_rows(), 128);
+    }
+
+    /// Asserts that bridging a lone rejected chunk can turn the plan dense.
+    #[test]
+    fn bridged_dense() {
+        let (plan, _) = build_counting(192, |chunk| chunk != 1);
+
+        assert!(matches!(plan, TrackingPlan::Dense { len: 192 }));
     }
 
     /// Asserts that a retained final chunk shorter than 64 rows is clipped to the storage length,
@@ -262,14 +320,14 @@ mod tests {
     /// and that a chunk adjacent to the second run extends it.
     #[test]
     fn second_run() {
-        let plan = TrackingPlan::build(300, |chunk| chunk == 1 || chunk >= 3);
+        let plan = TrackingPlan::build(340, |chunk| chunk == 1 || chunk >= 4);
 
         let TrackingPlan::Sparse { first, rest, rows } = plan else {
             panic!("two disjoint runs are sparse");
         };
         assert_eq!(first, 64..128);
-        assert_eq!(rest, [192..300]);
-        assert_eq!(rows, 172);
+        assert_eq!(rest, [256..340]);
+        assert_eq!(rows, 148);
     }
 
     /// Asserts that a short final chunk doesn't prevent full coverage.

@@ -56,7 +56,7 @@ fn sparse_captain_and_balanced_split() {
     world.run(|_: View<'_, Tracked>| {});
     {
         let mut tracked = world.borrow::<ViewMut<'_, Tracked>>().unwrap();
-        for i in [3904, 4095] {
+        for i in [3840, 4095] {
             (&mut tracked).get(ids[i]).unwrap().0 += 1;
         }
     }
@@ -70,13 +70,13 @@ fn sparse_captain_and_balanced_split() {
     assert_eq!(right.remaining_candidates(), Some(64));
     assert_eq!(
         left.ids().chain(right.ids()).collect::<Vec<_>>(),
-        [ids[3904], ids[4095]]
+        [ids[3840], ids[4095]]
     );
     let reversed: Vec<_> = ids.iter().rev().copied().collect();
     let forced = (&reversed[..], tracked.modified()).iter();
     assert_eq!(forced.shiperator.single_captain, 0);
     assert_eq!(forced.remaining_candidates(), Some(ids.len()));
-    assert_eq!(forced.ids().collect::<Vec<_>>(), [ids[4095], ids[3904]]);
+    assert_eq!(forced.ids().collect::<Vec<_>>(), [ids[4095], ids[3840]]);
 }
 
 /// Asserts that a tracking filter retaining 128 of its 256 rows captains over a 129-row view.
@@ -97,7 +97,7 @@ fn retained_rows_win_captain() {
     world.run(|_: View<'_, Tracked>| {});
     {
         let mut tracked = world.borrow::<ViewMut<'_, Tracked>>().unwrap();
-        for i in [64, 200] {
+        for i in [10, 200] {
             (&mut tracked).get(ids[i]).unwrap().0 += 1;
         }
     }
@@ -105,7 +105,7 @@ fn retained_rows_win_captain() {
 
     let iter = (&a, tracked.modified()).iter();
     assert_eq!(iter.shiperator.single_captain, 1);
-    assert_eq!(iter.ids().collect::<Vec<_>>(), [ids[64]]);
+    assert_eq!(iter.ids().collect::<Vec<_>>(), [ids[10]]);
 }
 
 #[test]
@@ -302,7 +302,7 @@ fn window_start(row: &[NodeState]) -> usize {
 /// chunk. No other row is walked.
 #[test]
 fn sparse_cursor() {
-    let (world, ids) = modified_rows(259, &[70, 200, 257]);
+    let (world, ids) = modified_rows(323, &[70, 260, 321]);
     let tracked = world.borrow::<View<'_, Tracked>>().unwrap();
 
     let iter = tracked.modified().iter();
@@ -314,10 +314,10 @@ fn sparse_cursor() {
     let schedule = iter.schedule.as_ref().unwrap();
     let follow_ups: Vec<_> = schedule.follow_ups().collect();
     assert_eq!(follow_ups.len(), 1);
-    assert_eq!(window_start(schedule.plan().row(&follow_ups[0])), 192);
+    assert_eq!(window_start(schedule.plan().row(&follow_ups[0])), 256);
     assert_eq!(follow_ups[0].len(), 67);
     // SAFE: The segment isn't empty.
-    assert_eq!(unsafe { follow_ups[0].cursor().current() }, ids[192]);
+    assert_eq!(unsafe { follow_ups[0].cursor().current() }, ids[256]);
 }
 
 /// Asserts that a lone retained run, starting at row 64 and ending in the short final chunk,
@@ -413,16 +413,16 @@ fn pairs_across_segments() {
 /// first range and still enters that branch's follow-up.
 #[test]
 fn empty_first_or_branch() {
-    let (world, ids) = modified_rows(259, &[70, 200]);
+    let (world, ids) = modified_rows(259, &[70, 257]);
     let (a, tracked) = world.borrow::<(View<'_, A>, View<'_, Tracked>)>().unwrap();
 
     let iter = (tracked.inserted() | tracked.modified()).iter();
     assert_eq!(iter.shiperator.branch, OrBranch::B);
     assert_eq!(iter.cursor.len(), 64);
-    assert_eq!(iter.ids().collect::<Vec<_>>(), [ids[70], ids[200]]);
+    assert_eq!(iter.ids().collect::<Vec<_>>(), [ids[70], ids[257]]);
 
     let tuple = (&a, tracked.inserted() | tracked.modified()).iter();
-    assert_eq!(tuple.ids().collect::<Vec<_>>(), [ids[70], ids[200]]);
+    assert_eq!(tuple.ids().collect::<Vec<_>>(), [ids[70], ids[257]]);
 }
 
 /// Asserts that an entity both branches of an `Or` retain is only yielded by the first branch,

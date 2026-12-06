@@ -46,22 +46,22 @@ fn single_long_run() {
     assert_eq!(ids_right_first(left, right), ids_of(&ids, rows));
 }
 
-/// Asserts that four alternating retained chunks are cut at the start of the third one,
-/// the second follow-up, leaving two chunks to each half.
+/// Asserts that four retained chunks, each separated from the next by two skipped chunks, are
+/// cut at the start of the third one, the second follow-up, leaving two chunks to each half.
 #[test]
 fn alternating_chunks() {
-    let (world, ids) = modified_rows(512, &[0, 128, 256, 384]);
+    let (world, ids) = modified_rows(640, &[0, 192, 384, 576]);
     let tracked = world.borrow::<View<'_, Tracked>>().unwrap();
 
     let (left, right) = tracked.modified().iter().split_remaining();
     let right = right.unwrap();
 
     assert_eq!(left.remaining_candidates(), Some(128));
-    assert_eq!(first_row(&right), 256);
+    assert_eq!(first_row(&right), 384);
     assert_eq!(right.remaining_candidates(), Some(128));
     assert_eq!(
         ids_right_first(left, right),
-        ids_of(&ids, [0, 128, 256, 384])
+        ids_of(&ids, [0, 192, 384, 576])
     );
 }
 

@@ -420,12 +420,12 @@ fn tracking_filter() {
 #[test]
 fn tracked_split_mut() {
     let mut world = World::new_for_test();
-    let e: Vec<EntityId> = (0..129).map(|i| world.add_entity(Tracked(i))).collect();
+    let e: Vec<EntityId> = (0..193).map(|i| world.add_entity(Tracked(i))).collect();
     world.clear_all_inserted_and_modified();
     world.run(|_: View<'_, Tracked, track::All>| {});
     {
         let mut tracked = world.borrow::<ViewMut<'_, Tracked, track::All>>().unwrap();
-        for i in [0, 1, 128] {
+        for i in [0, 1, 192] {
             (&mut tracked).get(e[i]).unwrap().0 += 0;
         }
     }
@@ -433,7 +433,7 @@ fn tracked_split_mut() {
     let mut tracked = world.borrow::<ViewMut<'_, Tracked, track::All>>().unwrap();
     let mut iter = tracked.modified_mut().iter();
     let mut items: Vec<_> = iter.by_ref().take(1).collect();
-    // Rows 1..64 are left in the first chunk, row 128's chunk is the follow-up.
+    // Rows 1..64 are left in the first chunk, row 192's chunk is the follow-up.
     let (left, right) = iter.split_remaining();
     let right = right.expect("the follow-up starts a cut");
     assert_eq!((left.cursor.len(), right.cursor.len()), (63, 1));
@@ -446,7 +446,7 @@ fn tracked_split_mut() {
     }
     drop(items);
 
-    for i in [0, 1, 128] {
+    for i in [0, 1, 192] {
         assert_eq!(tracked[e[i]].0, i as u32 + 100);
     }
     assert_eq!(tracked[e[64]].0, 64);

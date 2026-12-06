@@ -18,7 +18,7 @@ impl Component for Value {
 
 fn consume(value: usize, work: bool) -> usize {
     if work {
-        let mut hash = value;
+        let mut hash = value as u64;
         for _ in 0..64 {
             hash ^= hash >> 7;
             hash = hash.wrapping_mul(0x9e3779b97f4a7c15);

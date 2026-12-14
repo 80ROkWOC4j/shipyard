@@ -205,7 +205,10 @@ fn or_splits_weighted_follow_ups_and_omits_empty_branches() {
     let (left, right) = iter.split_remaining();
     let right = right.unwrap();
     assert_eq!(left.remaining_candidates(), Some(12 * 64));
-    assert_eq!(right.remaining_candidates(), Some(2600 - 2048 + 64 + 64 + 20));
+    assert_eq!(
+        right.remaining_candidates(),
+        Some(2600 - 2048 + 64 + 64 + 20)
+    );
     assert_eq!(left.ids().chain(right.ids()).collect::<Vec<_>>(), expected);
     #[cfg(feature = "parallel")]
     {
@@ -340,7 +343,12 @@ fn lone_run_cursor() {
         .collect();
     assert_eq!(
         alone,
-        [(ids[70], 70), (ids[130], 130), (ids[200], 200), (ids[257], 257)]
+        [
+            (ids[70], 70),
+            (ids[130], 130),
+            (ids[200], 200),
+            (ids[257], 257)
+        ]
     );
 
     let iter = (&a, tracked.modified()).iter();
@@ -389,7 +397,12 @@ fn pairs_across_segments() {
         .collect();
     assert_eq!(
         alone,
-        [(ids[70], 70), (ids[127], 127), (ids[192], 192), (ids[257], 257)]
+        [
+            (ids[70], 70),
+            (ids[127], 127),
+            (ids[192], 192),
+            (ids[257], 257)
+        ]
     );
 
     let iter = (&a, tracked.modified()).iter();
@@ -522,14 +535,15 @@ fn next_matches_fold() {
     for (id, tracked) in tracked.modified().iter().with_id() {
         by_next.push((id, tracked.0));
     }
-    let by_fold = tracked
-        .modified()
-        .iter()
-        .with_id()
-        .fold(Vec::new(), |mut pairs, (id, tracked)| {
-            pairs.push((id, tracked.0));
-            pairs
-        });
+    let by_fold =
+        tracked
+            .modified()
+            .iter()
+            .with_id()
+            .fold(Vec::new(), |mut pairs, (id, tracked)| {
+                pairs.push((id, tracked.0));
+                pairs
+            });
     assert_eq!(by_next, by_fold);
 
     let mut iter = (&a, tracked.modified()).iter().with_id();

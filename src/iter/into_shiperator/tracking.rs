@@ -1,6 +1,6 @@
 use crate::component::Component;
-use crate::iter::planner::ConstructionMetadata;
 use crate::iter::planned_tracking::retained_entities;
+use crate::iter::planner::ConstructionMetadata;
 use crate::iter::{IntoShiperator, PlannedTracking, RawEntityIdAccess};
 use crate::sparse_set::{FullRawWindow, FullRawWindowMut};
 use crate::tracking::{

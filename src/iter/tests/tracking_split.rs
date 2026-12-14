@@ -154,7 +154,10 @@ fn or_follow_up_cut() {
     assert_eq!(left.remaining_candidates(), Some(128));
     assert_eq!(right.shiperator.branch, OrBranch::B);
     assert_eq!(first_row(&right), 128);
-    assert_eq!(ids_right_first(left, right), ids_of(&ids, [0, 64, 130, 200]));
+    assert_eq!(
+        ids_right_first(left, right),
+        ids_of(&ids, [0, 64, 130, 200])
+    );
 }
 
 /// Asserts that a forced entity slice driving a tracking sailor keeps the ordinary row split.
@@ -182,7 +185,10 @@ fn drop_either_half() {
 
     let (left, right) = tracked.modified().iter().split_remaining();
     drop(left);
-    assert_eq!(right.unwrap().ids().collect::<Vec<_>>(), ids_of(&ids, [256, 384]));
+    assert_eq!(
+        right.unwrap().ids().collect::<Vec<_>>(),
+        ids_of(&ids, [256, 384])
+    );
 
     let (left, right) = tracked.modified().iter().split_remaining();
     drop(right);
@@ -252,8 +258,11 @@ fn parallel_consumers() {
                 with_id.sort_unstable();
                 assert_eq!(with_id, expected);
 
-                let mut components: Vec<_> =
-                    tracked.modified().par_iter().map(|tracked| tracked.0).collect();
+                let mut components: Vec<_> = tracked
+                    .modified()
+                    .par_iter()
+                    .map(|tracked| tracked.0)
+                    .collect();
                 components.sort_unstable();
                 assert_eq!(components, rows);
 
